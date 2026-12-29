@@ -13,6 +13,7 @@ if (project) {
     const payload = Schema.Struct({
       ...Plan,
       ...(version === 1 ? {} : {
+        roomId: Schema.optional(Text),
         assignees: Schema.optional(
           Schema.Array(Schema.Struct({ name: Text, instanceId: Text, model: Text }))
             .check(Schema.isMinLength(1), Schema.isMaxLength(6)),

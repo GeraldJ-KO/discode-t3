@@ -3,7 +3,8 @@ import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { TerminalTarget } from "./TerminalTarget";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { randomUUID } from "../lib/utils";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
 import { useHostActions, type JobName } from "./hostActions";
@@ -18,10 +19,12 @@ export const starters = [
 ] as const;
 
 const Inbox = Schema.Struct({ total: Schema.Int, items: Schema.Array(Schema.Struct({
-  id: Schema.String, title: Schema.String, runId: Schema.NullOr(Schema.String),
+  id: Schema.String, title: Schema.String, roomId: Schema.optional(Schema.String), runId: Schema.NullOr(Schema.String),
 })) });
 
-export default function JobStart({ workflow, id, suffix, runs, inspect }: {
+export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, projectId }: {
+  projectId?: ProjectId | undefined;
+  roomId?: string | undefined;
   suffix: string; workflow: JobName; id: EnvironmentId; runs: readonly WorkflowRun[]; inspect: (run: string) => void;
 }) {
   const [item, setItem] = useState("");
@@ -32,8 +35,12 @@ export default function JobStart({ workflow, id, suffix, runs, inspect }: {
   const [force, setForce] = useState(false);
   const [key, setKey] = useState(() => "discode-" + randomUUID());
   const [copied, setCopied] = useState("");
-  const [sent, setSent] = useState(false);
-  const host = useHostActions(id);
+  const [sent, setSent] = useState("");
+  const [attempted, setAttempted] = useState(false);
+  const [fetchKey, setFetchKey] = useState("");
+  const [fetchId, setFetchId] = useState("");
+  const [lastAction, setLastAction] = useState<"start" | "fetch" | null>(null);
+  const host = useHostActions(id, projectId);
   const isPlan = workflow === "discode-workplan";
   const isCreate = workflow === "discode-wrike-create";
   const isUpdate = workflow === "discode-wrike-update";
@@ -50,7 +57,7 @@ export default function JobStart({ workflow, id, suffix, runs, inspect }: {
     ...(title.trim() ? { title: title.trim() } : {}),
     ...(description.trim() ? { description: description.trim() } : {}),
   };
-  const input = isPlan ? { title: title.trim(), brief: description.trim() }
+  const input = isPlan ? { ...(roomId ? { roomId } : {}), title: title.trim(), brief: description.trim() }
     : isCreate ? { folderId: item, ...fields }
     : isUpdate ? { taskId: item, ...fields, ...(status ? { status } : {}) }
     : isLink ? { taskId: item, prUrl: url }
@@ -61,59 +68,92 @@ export default function JobStart({ workflow, id, suffix, runs, inspect }: {
       (!isLink || /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(url));
   const json = JSON.stringify(input).replace(/['\u2018\u2019\u201a\u201b]/g,
     quote => "\\u" + quote.charCodeAt(0).toString(16).padStart(4, "0"));
-  const command = "t3 workflow start " + workflow + suffix + " --key " + key + " --input '" + json + "'";
-  const renew = () => { setKey("discode-" + randomUUID()); setCopied(""); setSent(false); };
-  return <form className="dc-box" onChange={event => { if ((event.target as HTMLElement).getAttribute("aria-label") !== "Filter inbox") renew(); }} onSubmit={e => {
+  const home = host.home && !/['\u2018\u2019\u201a\u201b\r\n]/.test(host.home) ? host.home : "";
+  const command = "t3 workflow start " + workflow + suffix + " --base-dir '" + home + "' --key " + key + " --input '" + json + "'";
+  const renew = () => {
+    setKey("discode-" + randomUUID());
+    setCopied("");
+    setSent("");
+    setAttempted(false);
+    if (lastAction === "start") setLastAction(null);
+  };
+  const fetchRows = async () => {
+    if (host.disabled || host.busy) return;
+    const request = fetchKey || "discode-" + randomUUID();
+    setFetchKey(request);
+    setFetchId("");
+    setLastAction("fetch");
+    if (await host.start(list, {}, request, suffix, setFetchId)) setFetchKey("");
+  };
+  return <form className="dc-box" onSubmit={e => {
     e.preventDefault();
-    if (valid && !host.busy && !host.disabled) void host.start(workflow, input, key, suffix).then(setSent);
+    if (!valid || host.busy || host.disabled || sent) return;
+    setLastAction("start");
+    setAttempted(true);
+    void host.start(workflow, input, key, suffix, setSent);
   }}>
-    {!isPlan && !isCreate && <div>
-      <button className="dc-subtle" type="button" disabled={!!host.disabled || host.busy} onClick={() =>
-        void host.start(list, {}, "discode-" + randomUUID(), suffix)}>
-        {github ? "Fetch ready pull requests" : "Fetch active Wrike assignments"}
-      </button>
-      {latest && Schema.is(Inbox)(rows) && <>
-        <p>{new Date(latest.updatedAt).toLocaleString()} · showing {rows.items.length} of {rows.total}</p>
-        <input aria-label="Filter inbox" placeholder="Filter by title or ID" value={search}
-          onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
-          onChange={e => find(e.target.value)}/>
-        <div className="dc-list">
-          {rows.items.filter(row => (row.id + " " + row.title).toLowerCase().includes(search.toLowerCase())).map(row =>
-            <div key={row.id} className="dc-line">
-              <button type="button" className="dc-row" aria-pressed={item === row.id} onClick={() => {
-                setItem(row.id); setForce(false); renew();
-              }}><span className="dc-fill"><strong>{row.title}</strong><small>{row.id}</small></span></button>
-              {row.runId && <button className="dc-subtle" type="button" onClick={() => row.runId && inspect(row.runId)}>Run</button>}
-            </div>)}
-        </div>
-      </>}
-    </div>}
-    {!isPlan && <label>{github ? "PR number" : isCreate ? "Wrike folder ID" : "Wrike task ID"}
-      <input maxLength={128} value={item} placeholder={sync ? "Blank checks for new items" : ""}
-        onChange={e => { setItem(e.target.value.trim()); setForce(false); }}/>
-    </label>}
-    {sync && item && <label className="dc-line"><input type="checkbox" checked={force}
-      onChange={e => setForce(e.target.checked)}/>Cancel any active job for this item and start it again</label>}
-    {(isPlan || isCreate || isUpdate) && <>
-      <label>Title<input value={title} placeholder={isUpdate ? "Leave unchanged" : ""} maxLength={128} onChange={e => setTitle(e.target.value)}/></label>
-      <label>{isPlan ? "Workplan brief" : "Task description"}
-        <textarea rows={4} maxLength={4000} placeholder={isUpdate ? "Leave unchanged" : ""} value={description}
-          onChange={e => setDescription(e.target.value)}/>
-      </label>
-    </>}
-    {isUpdate && <label>Status<select value={status} onChange={e => setStatus(e.target.value)}>
-      <option value="">Leave unchanged</option>
-      {["Active", "Completed", "Deferred", "Cancelled"].map(s => <option key={s}>{s}</option>)}
-    </select></label>}
-    {isLink && <label>GitHub PR URL<input value={url} onChange={e => setUrl(e.target.value.trim())}/></label>}
+    <fieldset disabled={host.busy} className="dc-box">
+      <TerminalTarget id={id} projectId={projectId}/>
+      {!isPlan && !isCreate && <div>
+        <button className="dc-subtle" type="button" disabled={!!host.disabled || host.busy} onClick={() => void fetchRows()}>
+          {fetchKey && !host.busy ? "Retry fetch with same key" : github ? "Fetch ready pull requests" : "Fetch active Wrike assignments"}
+        </button>
+        {fetchId && <button type="button" className="dc-subtle" onClick={() => inspect(fetchId)}>Inspect fetch</button>}
+        {latest && latest.runId !== fetchId && fetchId && <small>Showing a previous fetch until the new results arrive.</small>}
+        {latest && Schema.is(Inbox)(rows) && <>
+          <p>{new Date(latest.updatedAt).toLocaleString()} · showing {rows.items.length} of {rows.total}</p>
+          <input aria-label="Filter inbox" placeholder="Filter by title or ID" value={search}
+            onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+            onChange={e => find(e.target.value)}/>
+          <div className="dc-list">
+            {rows.items.filter(row => (row.id + " " + row.title).toLowerCase().includes(search.toLowerCase())).map(row =>
+              <div key={row.id} className="dc-line">
+                <button type="button" disabled={attempted} className="dc-row" aria-pressed={item === row.id} onClick={() => {
+                  setItem(row.id); setForce(false); renew();
+                }}><span className="dc-fill"><strong>{row.title}</strong><small>{row.id}{roomId && row.roomId === roomId ? " · This channel" : ""}</small></span></button>
+                {row.runId && <button className="dc-subtle" type="button" onClick={() => row.runId && inspect(row.runId)}>Run</button>}
+              </div>)}
+          </div>
+        </>}
+      </div>}
+      <fieldset disabled={attempted} onChange={renew}>
+        {!isPlan && <label>{github ? "PR number" : isCreate ? "Wrike folder ID" : "Wrike task ID"}
+          <input maxLength={128} value={item} placeholder={sync ? "Blank checks for new items" : ""}
+            onChange={e => { setItem(e.target.value.trim()); setForce(false); }}/>
+        </label>}
+        {sync && item && <label className="dc-line"><input type="checkbox" checked={force}
+          onChange={e => setForce(e.target.checked)}/>Cancel any active job for this item and start it again</label>}
+        {(isPlan || isCreate || isUpdate) && <>
+          <label>Title<input value={title} placeholder={isUpdate ? "Leave unchanged" : ""} maxLength={128} onChange={e => setTitle(e.target.value)}/></label>
+          <label>{isPlan ? "Workplan brief" : "Task description"}
+            <textarea rows={4} maxLength={4000} placeholder={isUpdate ? "Leave unchanged" : ""} value={description}
+              onChange={e => setDescription(e.target.value)}/>
+          </label>
+        </>}
+        {isUpdate && <label>Status<select value={status} onChange={e => setStatus(e.target.value)}>
+          <option value="">Leave unchanged</option>
+          {["Active", "Completed", "Deferred", "Cancelled"].map(s => <option key={s}>{s}</option>)}
+        </select></label>}
+        {isLink && <label>GitHub PR URL<input value={url} onChange={e => setUrl(e.target.value.trim())}/></label>}
+      </fieldset>
+    </fieldset>
+    {roomId && <small>{isPlan ? "This workplan will link to the selected channel."
+      : "This action uses the project’s saved routes. A full sync checks all its channels."}</small>}
     <small>Uses the automation project on {host.hostName}. Starts t3 in a new terminal in {host.thread ?? "a saved chat"}. Keep secrets out of job inputs. External writes require approval.</small>
     <div className="dc-line dc-wrap">
-      <button className="dc-primary" disabled={!valid || !!host.disabled || host.busy}>
-        {sent ? "Retry with same key" : "Start on " + host.hostName}</button>
-      {sent && <button type="button" className="dc-subtle" onClick={renew}>Prepare another run</button>}
+      {!sent && <button className="dc-primary" disabled={!valid || !!host.disabled || host.busy}>
+        {attempted ? host.busy && lastAction === "start" ? "Starting…" : "Retry with same key" : "Start on " + host.hostName}
+      </button>}
+      {sent && <button type="button" className="dc-subtle" onClick={() => inspect(sent)}>Inspect run</button>}
+      {attempted && <button type="button" className="dc-subtle" disabled={host.busy} onClick={renew}>
+        {sent ? "Prepare another run" : "Edit as a new request"}
+      </button>}
     </div>
-    {(host.disabled || host.message) && <p role="status">{host.disabled || host.message}</p>}
-    {valid && <details><summary>Manual fallback for Bash or PowerShell 7.3+</summary>
+    {host.disabled && <p role="alert">{host.disabled}</p>}
+    {lastAction && <p role="status">{lastAction === "fetch" ? "Inbox fetch" : "Manual job"} · {host.message}</p>}
+    {attempted && !sent && !host.busy && <small>Start unconfirmed. Check Jobs and the terminal first.
+      Retry keeps the same key. Editing or reopening this form creates a new request and could duplicate work.</small>}
+    {valid && home && <details><summary>Manual fallback for Bash or PowerShell 7.3+</summary>
       <textarea rows={3} readOnly value={command} aria-label="Workflow command"/>
       <button type="button" className="dc-subtle" onClick={async () => {
         try { setCopied(await writeTextToClipboard(command) ? "Copied" : "Select and copy manually."); }

@@ -1,3 +1,4 @@
+import { closeChannel } from "./directory";
 import { useNavigate } from "@tanstack/react-router";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useState } from "react";
@@ -80,6 +81,7 @@ export default function AgentPanel({ close, request }: {
     }
     try {
       if (copy) useComposerDraftStore.getState().setPrompt(ref, text.trim());
+      closeChannel();
       await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
       if (isMobile) setOpenMobile(false);
       close();

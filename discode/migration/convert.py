@@ -248,7 +248,9 @@ pre{white-space:pre-wrap;font:inherit}small{display:block}</style><body>
                 name = groups["agent"].get(agent, {}).get("name", agent)
                 task = groups["work"].get(work, {}).get("title", work)
                 channel["threads"].append(dict(threadId=thread, workItemId=work or None,
-                                               agentId=agent or None, title=row[0] if row else None,
+                                               agentId=agent or None,
+                                               agentName=groups["agent"].get(agent, {}).get("name") or None,
+                                               title=row[0] if row else None,
                                                projectId=row[1] if row else None))
                 line = " / ".join(filter(None, (task, name, title, thread)))
                 html.write(f"<p>{escape(line)}</p>")

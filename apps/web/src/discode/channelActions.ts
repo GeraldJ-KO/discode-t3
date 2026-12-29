@@ -18,7 +18,7 @@ import { useEffect, type MouseEvent } from "react";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
 import { resolveAdjacentThreadId, shouldNavigateAfterThreadPark, threadShortcutContext } from "../components/Sidebar.logic";
-import { openThreadGroupDialog, ungrouped, useSetThreadGroups } from "../components/ThreadGroupDialog";
+import { ungrouped, useSetThreadGroups } from "../components/ThreadGroupDialog";
 import { canMarkLatestRunUnread } from "../components/threadActionMenu.logic";
 import { toastManager } from "../components/ui/toast";
 import { contextMenuSourceOf } from "../contextMenuSource";
@@ -26,7 +26,6 @@ import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useThreadActions } from "../hooks/useThreadActions";
-import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { readLocalApi } from "../localApi";
 import { isModelPickerOpen } from "../modelPickerVisibility";
@@ -113,6 +112,7 @@ export function useChannelActions(
   activeKey: string | null,
   openChannels: readonly Channel[],
   navigate: (ref: ScopedThreadRef) => void,
+  moveChat: (thread: Channel) => void,
 ) {
   const gt = useGT();
   const messages = useMessages();
@@ -154,7 +154,7 @@ export function useChannelActions(
       }
       const previous = readThreadShell(ref);
       if (previous) {
-        void start(readNewThreadProjectRef(scopeProjectRef(ref.environmentId, previous.projectId)));
+        void start(scopeProjectRef(ref.environmentId, previous.projectId));
       }
     };
   });
@@ -236,7 +236,7 @@ export function useChannelActions(
       case "pin": return succeeded(await actions.pinThread(ref));
       case "unpin": return succeeded(await actions.confirmAndUnpinThread(ref));
       case "unread": return actions.markThreadUnread(ref);
-      case "move": return openThreadGroupDialog({ kind: "add", threads: [thread] });
+      case "move": return moveChat(thread);
       case "remove": return void setGroups(ungrouped([thread]));
       case "archive": {
         const api = readLocalApi();

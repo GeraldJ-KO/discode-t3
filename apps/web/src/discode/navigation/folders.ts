@@ -1,11 +1,13 @@
-import { scopedProjectKey } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { threadGroupName } from "@t3tools/client-runtime/state/thread-groups";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { Channel } from "../channelActions";
 
 export interface Folder {
   key: string;
-  project: string;
+  ref: ScopedProjectRef;
+  ownsChildren: boolean;
   name: string;
   path: string;
   depth: number;
@@ -40,12 +42,7 @@ export function inBranch(path: string, root: string) {
   return path === root || path.startsWith(root + separator);
 }
 
-function projectOf(thread: Channel, projects: ProjectKeys) {
-  const key = scopedProjectKey(thread);
-  return projects.get(key) ?? key;
-}
-
-export function buildFolders(threads: readonly Channel[], projects: ProjectKeys) {
+export function buildFolders(threads: readonly Channel[]) {
   const roots = new Map<string, Folder>();
   const ungrouped: Channel[] = [];
   for (const thread of threads) {
@@ -53,17 +50,23 @@ export function buildFolders(threads: readonly Channel[], projects: ProjectKeys)
       ungrouped.push(thread);
       continue;
     }
-    const project = projectOf(thread, projects);
+    const project = scopedProjectKey(thread);
     const parts = thread.group.name.split(separator);
     let children = roots;
     let path = "";
     for (const [depth, name] of parts.entries()) {
       path = childPath(path, name);
-      const key = JSON.stringify([project, path]);
+      // Native groups may share a display name. A second ID gets a sibling
+      // row of its own. Path-only descendants belong to the first row.
+      const primary = JSON.stringify([project, path]);
+      const occupied = children.get(primary)?.group;
+      const ownsChildren = depth !== parts.length - 1 || !occupied || occupied.id === thread.group.id;
+      const key = ownsChildren ? primary : JSON.stringify([project, path, thread.group.id]);
       let folder = children.get(key);
       if (!folder) {
         folder = {
-          key, project, name, path, depth, group: null,
+          key, ref: scopeProjectRef(thread.environmentId, thread.projectId), ownsChildren,
+          name, path, depth, group: null,
           children: new Map(), direct: [], members: [],
         };
         children.set(key, folder);
@@ -96,21 +99,24 @@ export function flattenFolders(
   return result;
 }
 
-// Scope by logical project first, then include all copies of each actual group.
-// A native group can span machines. An unrelated group with the same name cannot
-// join the operation merely because All projects happens to be selected.
-export function folderSnapshot(folder: Folder, projects: ProjectKeys, threads: readonly Channel[]) {
+// Folder commands always target one physical checkout. The upstream group
+// editor can span projects, even when two projects live on different hosts.
+export function folderSnapshot(folder: Folder, threads: readonly Channel[]) {
   const paths = new Map<string, ThreadGroup | null>();
-  const groupIds = new Set<string>();
+  const members: Channel[] = [];
+  const project = scopedProjectKey(folder.ref);
   for (const thread of threads) {
     const group = thread.group;
-    if (thread.archivedAt || !group || projectOf(thread, projects) !== folder.project) continue;
-    if (inBranch(group.name, folder.path)) groupIds.add(group.id);
-    paths.set(group.name, group);
+    if (thread.archivedAt || !group || scopedProjectKey(thread) !== project) continue;
+    if (group.name === folder.path
+      ? group.id === folder.group?.id
+      : folder.ownsChildren && inBranch(group.name, folder.path)) {
+      members.push(thread);
+    }
+    if (!paths.get(group.name)) paths.set(group.name, group);
     for (let parent = parentPath(group.name); parent; parent = parentPath(parent)) {
       if (!paths.has(parent)) paths.set(parent, null);
     }
   }
-  const members = threads.filter((t) => !t.archivedAt && t.group && groupIds.has(t.group.id));
   return { paths, members };
 }

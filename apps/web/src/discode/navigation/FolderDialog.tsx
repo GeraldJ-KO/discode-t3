@@ -1,7 +1,7 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useSetThreadGroups } from "../../components/ThreadGroupDialog";
 import { Button } from "../../components/ui/button";
 import {
@@ -13,6 +13,8 @@ import { readEnvironmentThreadGroupsEnabled } from "../../state/entities";
 import { readEnvironmentScope } from "../../state/session";
 import type { Channel } from "../channelActions";
 import { childPath, folderPath, inBranch, parentPath, type Folder } from "./folders";
+
+const GroupIconEditor = lazy(() => import("../../components/ThreadGroupIconEditor"));
 
 export interface FolderRequest {
   action: "create" | "move" | "rename" | "ungroup";
@@ -32,6 +34,8 @@ export function FolderDialog({ request, close, start }: {
   const ungroup = action === "ungroup";
   const move = action === "move";
   const [name, setName] = useState(create ? "" : folder.name);
+  const [icon, setIcon] = useState<ThreadGroup["icon"] | null>(folder.group?.icon);
+  const editIcon = action === "rename" && !!folder.group;
   const [parent, setParent] = useState(create ? folder.path : parentPath(folder.path));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -49,7 +53,8 @@ export function FolderDialog({ request, close, start }: {
   const issue = ungroup ? null
     : !path || (!create && path.length + longestSuffix > 80)
       ? name.trim() ? gt`Every full path must fit in 80 characters.` : ""
-    : !create && path === folder.path ? ""
+    : editIcon && icon === null ? ""
+    : !create && path === folder.path ? (editIcon && icon !== folder.group?.icon ? null : "")
     : !create && inBranch(path, folder.path) ? gt`Choose a parent outside this folder.`
     : !create && paths.has(path) ? gt`This folder already exists.`
     : null;
@@ -66,13 +71,18 @@ export function FolderDialog({ request, close, start }: {
       !readEnvironmentScope(t.environmentId, AuthOrchestrationOperateScope) ||
       !t.group || !inBranch(t.group.name, folder.path),
     )) {
-      setError(gt`Check the connection, permissions and Thread groups setting on each machine.`);
+      setError(gt`Check the connection, permissions and Thread groups setting on this machine.`);
       return;
     }
-    const changes = members.map((thread) => ({
+    const targets = editIcon && path === folder.path
+      ? members.filter((thread) => thread.group?.id === folder.group?.id)
+      : members;
+    const changes = targets.map((thread) => ({
       thread,
       group: ungroup || !path || !thread.group ? null : {
-        ...thread.group,
+        ...(editIcon && thread.group.id === folder.group?.id
+          ? { id: thread.group.id, ...(icon ? { icon } : {}) }
+          : thread.group),
         name: path + thread.group.name.slice(folder.path.length),
       },
     }));
@@ -93,7 +103,6 @@ export function FolderDialog({ request, close, start }: {
       setBusy(false);
     }
   };
-  const machines = new Set(members.map((member) => member.environmentId)).size;
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) close(); }}>
       <DialogPopup>
@@ -114,7 +123,18 @@ export function FolderDialog({ request, close, start }: {
                     ))}
                   </select>
                 </label>
-              ) : ungroup ? null : (
+              ) : ungroup ? null : editIcon ? (
+                <Suspense fallback={<p>{gt`Loading…`}</p>}>
+                  <GroupIconEditor
+                    name={name}
+                    onNameChange={setName}
+                    fallbackName={folder.name}
+                    icon={icon}
+                    onIconChange={setIcon}
+                    count={folder.direct.length}
+                  />
+                </Suspense>
+              ) : (
                 <Input
                   autoFocus
                   value={name}
@@ -130,8 +150,8 @@ export function FolderDialog({ request, close, start }: {
                   gt`Send the first message to save the new folder.`}</p>
               ) : (
                 <>
-                  <p>{gt`Includes subfolders and loaded, unarchived group members across projects.`}</p>
-                  <strong>{gt`Chats affected`} · {members.length} / {gt`Machines`} · {machines}</strong>
+                  <p>{gt`Includes loaded, unarchived chats in this checkout and its subfolders.`}</p>
+                  <strong>{gt`Chats affected`} · {members.length}</strong>
                   {ungroup && <p>{gt`All these chats will leave their folders. Their messages will stay intact.`}</p>}
                 </>
               )}

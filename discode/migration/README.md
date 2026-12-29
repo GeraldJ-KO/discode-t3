@@ -37,11 +37,20 @@ A hub has no native execution history. Its archive preserves thread IDs that may
 
 ## Read the archive in Discode
 
-Open **Conversation history** in the Discode frontend. Name the archive and select `manifest.json` and `archive/entities.jsonl` from the same completed conversion. The reader checks totals per channel. New exports include a SHA-256 digest to detect mixed files. Use the desktop app or a secure browser origin for digest verification. The reader supports manifests up to 32 MB and entities files up to 128 MB. For larger exports use the offline HTML.
+Open **Conversation history** in the Discode frontend. Name the archive and select `manifest.json` and `archive/entities.jsonl` from the same completed conversion. The reader checks totals per channel. New exports include a SHA-256 digest to detect mixed files. The desktop and browser clients both verify this digest when provided. The reader supports manifests up to 32 MB and entities files up to 128 MB. For larger exports use the offline HTML.
 
 Search all posts by author, channel, attachment name, text or message ID. Deleted text stays hidden until you choose **Show deleted**. Select a channel to see its working chats. Choose the host containing the converted threads. Server exports require matching thread and project IDs. Hub exports have no local project ID, so verify the selected host and thread title before opening. Only loaded threads on a connected host can open. This mapping changes no native threads or groups.
 
 Imports are stored in this device’s browser profile for the current origin. They include deleted text, attachment names and thread references. Attachment files stay in the offline export. Keep the original backup and archive even after import. To remove an import, select it and choose **Clear**, then confirm. Close any other windows showing the old copy. The cleared archive can be reimported from the files.
+
+## Continue a channel on a connected host
+
+1. Open History and select a single channel in a saved archive. Choose **Continue in channel**.
+2. Select the destination host and project. If prompted, enable shared rooms to create the host’s “No project” workspace. Check its location before continuing.
+3. Review the new channel name, original agents and linked chat IDs. Discode preselects available native chats only when the saved project and thread IDs both match the chosen destination. Hub links without project IDs require manual selection. Select another project chat to bind it, or leave the list empty and add agents later. Use up to six unique agent names. Blank names keep a chat linked without assigning an agent. Reimport older saved archives from the original files to recover missing agent names.
+4. Review who can access the destination. Confirm the copy and choose **Copy history and open channel**. This shares all undeleted posts in the selected channel, including posts hidden by search filters. Search the imported timeline, follow replies, or quote text into a draft for review. Importing does not run agents or send prompts.
+
+History pages are saved under `.discode/legacy/` in the host’s scratch workspace. A new channel references them after the upload finishes. Anyone with access to this workspace may read them. The device’s **Clear** action only removes its local archive. Keep the offline export for deleted posts, attachment contents and recovery. If the connection drops during a copy, unlinked pages may remain on that host. Check the directory before starting another copy. Each attempt uses a new location and channel key. Individual serialized posts over 900 KB and timelines exceeding 10,000 pages need the offline viewer.
 
 ## Check the result
 
@@ -49,7 +58,7 @@ Imports are stored in this device’s browser profile for the current origin. Th
 - Check `homeCreated`, `nativeCounts`, `chat.messages`, `chat.deletedMessages`, per-channel totals, `attachmentFiles` and missing ID lists. The V1 and V2 counts may overlap. They include archived and deleted rows, so counts in the sidebar can differ. Missing attachment IDs are warnings. Restore missing files from backup and rerun before relying on the result. The check matches file stems to message attachment IDs and does not validate contents or every tool artifact.
 - If `activeWork` contains counts, the channel archive is available but the utility exits with code 2 without creating a home. Resolve the unfinished work in legacy Discode and take a fresh stopped backup. Do not edit status rows. The hub mode always produces only an archive.
 - Open `archive/index.html` locally and use Find to search all channels. Each group shows the server, parent channel, channel, working thread IDs and available titles. Use `manifest.json` for work item, agent and project links, including unresolved thread IDs. `archive/entities.jsonl` contains the latest stored entities. Chat attachment filenames are shown as plain text. Treat attachments as untrusted files.
-- The archive preserves current message bodies, replies and soft deletions. Earlier revisions, removed entities, avatar images and the chat event log remain in the original backup. T3 receives the underlying native threads. It does not gain Discode channels, groups, routing, memberships or a replay of channel messages.
+- The archive preserves current message bodies, replies and soft deletions. Earlier revisions, removed entities, avatar images and the chat event log remain in the original backup. The converted home contains native threads. Continuing a channel is a separate, opt-in step in Discode. It leaves the original native conversations and agent runs intact.
 
 ## First start and rollback
 

@@ -68,11 +68,12 @@ function discodeNavigation(): Plugin {
       }
       if (!id.replaceAll("\\", "/").endsWith("/src/components/AppSidebarLayout.tsx")) return;
       const boundary = /^import ThreadSidebar from ["']\.\/Sidebar["'];?\r?$/gm;
-      if (source.match(boundary)?.length !== 1) {
+      if (source.match(boundary)?.length !== 1 || source.split("{children}").length !== 2) {
         this.error("T3 changed the sidebar import. Review AppSidebarLayout before upgrading Discode.");
       }
       installed = true;
-      return { code: source.replace(boundary, 'import ThreadSidebar from "../discode/Shell";'), map: null };
+      return { code: source.replace(boundary, 'import ThreadSidebar, { DiscodeWorkspace } from "../discode/Shell";')
+        .replace("{children}", "<DiscodeWorkspace>{children}</DiscodeWorkspace>"), map: null };
     },
     buildEnd(error) {
       if (!error && (!installed || !addressing)) this.error("Discode could not attach its sidebar and mention handler. Review the T3 layout and composer.");

@@ -1,14 +1,15 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useRef, useState } from "react";
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import { useEnvironmentScope } from "../state/session";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { terminalEnvironment } from "../state/terminal";
 import { randomUUID } from "../lib/utils";
 import { useEnvironments } from "../state/environments";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
-import { useQuietThreadShell } from "../state/entities";
-import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
+import { useProjects, useQuietThreadShell } from "../state/entities";
+import { useTerminalTarget } from "./TerminalTarget";
 import { useAtomCommand } from "../state/use-atom-command";
 import { serverEnvironment } from "../state/server";
 
@@ -20,38 +21,47 @@ export const jobTypes = [
 ] as const;
 export type JobName = typeof jobTypes[number];
 
-// Use the selected server's CLI through an explicitly requested, fresh, visible
-// terminal. Never type into a user's existing PTY. Only fixed commands reach
-// the shell. User text travels as data in a process environment variable.
-const node = (lines: string[]) => 'node -e "' + lines.join(";") + '"';
-const readRequest = "const p=JSON.parse(process.env.DISCODE_REQUEST)";
-const launch = node([
-  readRequest,
-  "const cp=require('node:child_process')",
-  "const args=['workflow','start',p.name,'--base-dir',p.home,'--key',p.key,'--input',JSON.stringify(p.input)]",
-  "if(process.platform==='win32'){" +
-    "const read=name=>'([Environment]::GetEnvironmentVariable('+String.fromCharCode(39)+name+String.fromCharCode(39)+'))';" +
-    "const cmd='& t3 workflow start '+p.name+' --base-dir '+read('DISCODE_HOME')+' --key '+p.key+' --input '+read('DISCODE_INPUT');" +
-    "cp.execFileSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',cmd]," +
-      "{stdio:'inherit',env:{...process.env,DISCODE_HOME:p.home,DISCODE_INPUT:args.at(-1)}})" +
-    "}else cp.execFileSync('t3',args,{stdio:'inherit'})",
-]);
-
+// No user input or credential goes into shell syntax. A fresh terminal runs
+// fixed Node code. Only the child process has the random acknowledgment token.
+const node = (lines: string[]) => 'node -e "const p=JSON.parse(process.env.DISCODE_REQUEST);let result=0;try{' +
+  lines.join(";") + ';console.log(p.ack+result+String.fromCharCode(46))}catch(e){console.log(p.ack+String.fromCharCode(45,46));process.exitCode=1}"';
 const fs = "const f=require('node:fs'),path=require('node:path')";
 const ensure = [
   "f.mkdirSync(d,{recursive:true,mode:448})",
   "if(f.lstatSync(d).isSymbolicLink())throw Error('Refusing a linked directory')",
 ];
-const credentials = [readRequest, fs, "const d=path.join(require('node:os').homedir(),'.config','discode')", ...ensure];
-// Only the path of a temporary file enters the terminal environment. The value
-// travels separately through T3's private pasted-secret handler.
+const launch = node([
+  fs,
+  "const cp=require('node:child_process')",
+  "const args=['workflow','start',p.name,'--base-dir',p.home,'--key',p.key,'--json','--input',JSON.stringify(p.input)]",
+  "const opt={encoding:'utf8',stdio:['ignore','pipe','inherit'],timeout:90000}",
+  "let raw",
+  "if(process.platform==='win32'){" +
+    "const read=name=>'([Environment]::GetEnvironmentVariable('+String.fromCharCode(39)+name+String.fromCharCode(39)+'))';" +
+    "const cmd='& t3 workflow start '+p.name+' --base-dir '+read('DISCODE_HOME')+' --key '+p.key+' --json --input '+read('DISCODE_INPUT');" +
+    "raw=cp.execFileSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',cmd]," +
+      "{...opt,env:{...process.env,DISCODE_HOME:p.home,DISCODE_INPUT:args.at(-1)}})" +
+    "}else raw=cp.execFileSync('t3',args,opt)",
+  "const run=JSON.parse(raw.trim()).run",
+  "if(run.workflow===p.name&&typeof run.runId==='string'&&/^[a-zA-Z0-9_:-]+$/.test(run.runId)){result=run.runId}else throw Error('Unexpected run')",
+  // Durable even when the client closes before the CLI returns. The requested
+  // key is idempotent on T3. A retry can repair a missing receipt.
+  "if(p.receipts){" +
+    "const d=path.join(p.receipts,'.discode-receipts');" + ensure.join(";") + ";" +
+    "const out=path.join(d,p.key+'.json'),record=JSON.stringify({runId:result,workflow:p.name});" +
+    "try{f.writeFileSync(out,record,{mode:384,flag:'wx'})}catch(e){" +
+      "if(e.code==='EEXIST'&&f.lstatSync(out).isFile()&&f.readFileSync(out,'utf8')===record){}else throw e}}",
+  "console.log('Workflow started',result)",
+]);
+
+const credentials = [fs, "const d=path.join(require('node:os').homedir(),'.config','discode')", ...ensure];
 const saveKey = node([...credentials,
   "const out=path.join(d,p.name),tmp=out+'.'+require('node:crypto').randomUUID()",
-  "f.writeFileSync(tmp,f.readFileSync(p.file),{mode:384,flag:'wx'})",
-  "f.renameSync(tmp,out)", "f.unlinkSync(p.file)", "console.log('Credential saved',p.name)",
+  "try{f.writeFileSync(tmp,f.readFileSync(p.file),{mode:384,flag:'wx'});f.renameSync(tmp,out)}finally{f.rmSync(tmp,{force:true});f.rmSync(p.file,{force:true})}",
+  "console.log('Credential saved',p.name)",
 ]);
 const removeKey = node([...credentials, "f.unlinkSync(path.join(d,p.name))", "console.log('Credential removed',p.name)"]);
-const helper = node([readRequest, fs,
+const helper = node([fs,
   "const d=path.join(p.home,'discode-tools')", ...ensure,
   "const out=path.join(d,'settle.mjs')",
   "const body=Array.from({length:p.parts},(_,i)=>process.env['DISCODE_TOOL_'+i]).join('')",
@@ -59,12 +69,44 @@ const helper = node([readRequest, fs,
   "f.writeFileSync(out,body,{mode:384,flag:'wx'})",
   "console.log('Installed helper',out)",
 ]);
+const preview = node([fs,
+  "const tool=path.join(p.home,'discode-tools','settle.mjs')",
+  "require('node:child_process').execFileSync(process.execPath,[tool,'--preview-project',...p.args]," +
+  "{stdio:'inherit',cwd:p.projectRoot,env:{...process.env,T3CODE_PROJECT_ROOT:p.projectRoot}})",
+]);
 
-export function useHostActions(id: EnvironmentId) {
+function completion(ref: ScopedThreadRef, terminalId: string, pid: number, ack: string, timeout: number) {
+  const atom = terminalEnvironment.observe({ environmentId: ref.environmentId,
+    input: { threadId: ref.threadId, terminalId } });
+  return new Promise<string>((resolve, reject) => {
+    let stop = () => {};
+    const finish = (value?: string) => {
+      clearTimeout(timer);
+      stop();
+      if (value && value !== "-") resolve(value);
+      else reject(new Error(value ? "The host command failed. Inspect its terminal before retrying." :
+        "No confirmation from the host. Check the terminal and Jobs before retrying with the same key."));
+    };
+    const timer = setTimeout(finish, timeout);
+    const scan = (state: ReturnType<typeof current>) => {
+      if (state._tag !== "Success") return;
+      const buffer = state.value;
+      const text = buffer.output.chunks.slice(-32).map(c => c.data).join("")
+        .replace(/\x1b\[[0-9;?]*[a-zA-Z]|\r|\n/g, "");
+      const match = new RegExp(ack + "([a-zA-Z0-9_:-]+)\\.").exec(text);
+      if (match) finish(match[1]);
+      else if ((buffer.pid && buffer.pid !== pid) || ["closed", "error", "exited"].includes(buffer.status)) finish();
+    };
+    function current() { return appAtomRegistry.get(atom); }
+    stop = appAtomRegistry.subscribe(atom, scan);
+    scan(current());
+  });
+}
+
+export function useHostActions(id: EnvironmentId, projectId?: ProjectId) {
   const { environments } = useEnvironments();
-  const { shownTarget } = useShownThreadRouteTarget();
-  const ref: ScopedThreadRef | null = shownTarget?.kind === "server" && shownTarget.threadRef.environmentId === id
-    ? shownTarget.threadRef : null;
+  const ref = useTerminalTarget(id);
+  const scratch = useProjects().find(project => project.environmentId === id && project.isScratch);
   const current = useQuietThreadShell(ref);
   const host = environments.find(item => item.environmentId === id);
   const config = host?.serverConfig?.keybindingsConfigPath ?? "";
@@ -77,15 +119,17 @@ export function useHostActions(id: EnvironmentId) {
   const [message, report] = useState("");
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
-  const disabled = !ref || !current || current.archivedAt
-    ? "Open a saved chat on this machine to launch a new terminal."
+  const disabled = !ref || !current || current.archivedAt || current.workflowRun || current.handoff
+    ? "Choose a saved working chat on this machine to launch a new terminal."
+    : projectId && current.projectId !== projectId ? "Choose a command terminal in the selected project."
     : !allowed ? "Terminal permission is required."
     : !home ? "This machine did not report a standard T3 home." : "";
-  const run = async (command: string, request: object, token?: string, parts: string[] = []) => {
+  const run = async (command: string, request: object, token?: string, parts: string[] = [],
+    onStarted?: (runId: string) => void) => {
     if (!ref || disabled || lock.current) return false;
     lock.current = true;
     setBusy(true);
-    report("");
+    report("Waiting for confirmation from the host…");
     try {
       let file: string | undefined;
       if (token) {
@@ -94,21 +138,23 @@ export function useHostActions(id: EnvironmentId) {
         file = result.value.file;
       }
       const terminalId = "discode-" + randomUUID();
-      const payload = JSON.stringify({ ...request, home, file });
+      const ack = "dc" + randomUUID().replaceAll("-", "");
+      const payload = JSON.stringify({ ...request, home, file, ack });
       if (payload.length > 8192) throw new Error("Reduce the length of the request.");
       const threadId = ref.threadId;
       const env: Record<string, string> = { DISCODE_REQUEST: payload };
       parts.forEach((part, i) => { env["DISCODE_TOOL_" + i] = part; });
-      // Capture both IDs across awaits. Switching the visible chat must never
-      // redirect the command or the credential to a different host.
       const opened = await open({ environmentId: id, input: { threadId, terminalId, cwd: home, env } });
       if (opened._tag !== "Success" || !opened.value.pid) throw new Error("Could not open a dedicated terminal.");
-      useTerminalUiStateStore.getState().newTerminal(ref, terminalId);
+      const pid = opened.value.pid;
       const result = await write({ environmentId: id, input: {
-        threadId, terminalId, expectedPid: opened.value.pid, data: " " + command + "\r",
+        threadId, terminalId, expectedPid: pid, data: " " + command + "\r",
       } });
+      useTerminalUiStateStore.getState().newTerminal(ref, terminalId);
       if (result._tag !== "Success") throw new Error("Check the terminal before retrying. Delivery is uncertain.");
-      report("Command sent. Check the new terminal for the result.");
+      const value = await completion(ref, terminalId, pid, ack, command === preview ? 600_000 : 105_000);
+      if (command === launch) onStarted?.(value);
+      report(command === launch ? "Host confirmed run " + value : "Completed on " + host?.label + ". See the terminal for details.");
       return true;
     } catch (error) {
       report(token ? "Credential installation was not confirmed. Check the host before retrying." : error instanceof Error ? error.message : "Could not launch this command.");
@@ -120,10 +166,12 @@ export function useHostActions(id: EnvironmentId) {
   };
   return {
     message, busy, disabled, hostName: host?.label, thread: current?.title, home,
-    start: (name: JobName, input: object, key: string, suffix = "") => {
+    start: (name: JobName, input: object, key: string, suffix = "", onStarted?: (runId: string) => void) => {
       if ((suffix && !/^--[a-f0-9]+$/.test(suffix)) || !jobTypes.includes(name) || !/^[a-z0-9-]{1,100}$/i.test(key)) return Promise.resolve(false);
-      return run(launch, { name: name + suffix, input, key });
+      return run(launch, { name: name + suffix, input, key, receipts: onStarted ? scratch?.workspaceRoot : undefined }, undefined, [], onStarted);
     },
+    previewCleanup: (projectRoot: string, args: string[]) =>
+      args.includes("--apply") ? Promise.resolve(false) : run(preview, { projectRoot, args }),
     installCleanup: async (source: string) => {
       const parts = source.match(/[\s\S]{1,6000}/g) ?? [];
       if (!parts.length || !crypto.subtle) {

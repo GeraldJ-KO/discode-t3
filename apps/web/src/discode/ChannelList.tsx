@@ -10,7 +10,7 @@ import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
 import { hasUnseenCompletion, resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { useNavigate } from "@tanstack/react-router";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
@@ -18,13 +18,14 @@ import { replaceComposerContextReferences } from "@t3tools/shared/composerContex
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { useGT } from "gt-react";
 import {
-  ChevronDownIcon, CornerDownRightIcon, EllipsisIcon, FolderIcon, HashIcon, PinIcon, PlusIcon, SquarePenIcon, XIcon,
+  ChevronDownIcon, CornerDownRightIcon, EllipsisIcon, FolderIcon, HashIcon, MessageSquareIcon, PinIcon, PlusIcon, SquarePenIcon, XIcon,
 } from "lucide-react";
 import { Fragment, memo, useState, type MouseEvent } from "react";
 
 import { resolveThreadLastVisitedAt, useSnoozeWakeClock } from "../components/Sidebar.logic";
 import { ThreadGroupIcon } from "../components/ProjectFavicon";
-import { openThreadGroupDialog } from "../components/ThreadGroupDialog";
+import { openChannel } from "./directory";
+import { MoveChatDialog } from "./navigation/MoveChatDialog";
 import { useActiveRowReveal, type SidebarRouteReveal } from "../components/sidebar/routeReveal";
 import {
   draftTerminalLabel, useDraftTerminalLabels, useSidebarDrafts,
@@ -40,7 +41,7 @@ import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { randomUUID } from "../lib/utils";
 import { FolderDialog, type FolderRequest } from "./navigation/FolderDialog";
-import { buildFolders, flattenFolders, folderSnapshot, type Folder, type ProjectKeys } from "./navigation/folders";
+import { buildFolders, flattenFolders, folderSnapshot, type Folder } from "./navigation/folders";
 import { NewSubchat, subchatsByParent } from "./navigation/Subchats";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
@@ -69,7 +70,7 @@ const ChannelRow = memo(function ChannelRow(props: {
   const title = thread.title || gt`New thread`;
   const label = [title, context, thread.branch, state].filter(Boolean).join(" · ");
   const side = thread.lineage.sideChat === true;
-  const Icon = side ? CornerDownRightIcon : thread.pinnedAt ? PinIcon : HashIcon;
+  const Icon = side ? CornerDownRightIcon : thread.pinnedAt ? PinIcon : MessageSquareIcon;
   const showMenu = (event: MouseEvent) => void menu(event, thread);
   return (
     <div
@@ -102,6 +103,7 @@ const ChannelRow = memo(function ChannelRow(props: {
 
 function DraftRow(props: {
   id: DraftId;
+  labels: ReadonlyMap<string, string> | null;
   active: boolean;
   frozen: ReturnType<typeof useSidebarDrafts>["routeDraftComposer"];
   terminals: ReturnType<typeof useDraftTerminalLabels>;
@@ -113,6 +115,7 @@ function DraftRow(props: {
   const session = useComposerDraftStore((s) => s.getDraftSession(id));
   const composer = useComposerDraftStore((s) => active ? frozen : s.draftsByThreadKey[id]);
   if (!session) return null;
+  const context = props.labels?.get(scopedProjectKey(session));
   const line = composer?.prompt.trim().split("\n", 1)[0] ?? "";
   const prompt = replaceComposerContextReferences(line, (token) => token.label);
   const preview = assistantCitationsToPlainText(composerFileLinksToPlainText(prompt)) ||
@@ -128,7 +131,7 @@ function DraftRow(props: {
         aria-current={active ? "page" : undefined}
       >
         <SquarePenIcon size={15} />
-        <span dir="auto">{title}{props.showContext && context && <small>{context}</small>}</span>
+        <span dir="auto">{title}{context && <small>{context}</small>}</span>
       </button>
       <button
         className="dc-icon dc-more"
@@ -147,17 +150,19 @@ export function ChannelList(props: {
   threads: readonly Channel[];
   threadRef: ScopedThreadRef | null;
   routeRef: ScopedThreadRef | null;
-  projectKeys: ProjectKeys;
+  checkout: ScopedProjectRef | null;
+  inRoom: boolean;
   draftId: DraftId | null;
   routeReveal: SidebarRouteReveal;
   projectLabels: ReadonlyMap<string, string>;
   startInFolder: (event: MouseEvent | null, group: ThreadGroup, members: readonly Channel[]) => void;
   closeDrawer: () => void;
+  hideDrawer: () => void;
 }) {
   const { project, threads, threadRef, draftId, routeReveal, projectLabels, startInFolder, closeDrawer } = props;
   const gt = useGT();
   const navigate = useNavigate();
-  const activeKey = threadRef ? scopedThreadKey(threadRef) : draftId ? `draft:${draftId}` : null;
+  const activeKey = props.inRoom ? null : threadRef ? scopedThreadKey(threadRef) : draftId ? `draft:${draftId}` : null;
   const routeKey = props.routeRef ? scopedThreadKey(props.routeRef) : activeKey;
   const surface = useRightPanelStore((s) => selectActiveRightPanelSurface(s.byThreadKey, threadRef));
   const sideKey = surface?.kind === "thread" && threadRef
@@ -166,7 +171,8 @@ export function ChannelList(props: {
   const reveal = useActiveRowReveal(routeReveal, activeKey);
   const delegatedUnderParent = useDelegatedUnderParent();
   const configs = useServerConfigEnvironmentIds();
-  const scopedProjectKeys = project ? new Set(project.memberProjectRefs.map(scopedProjectKey)) : null;
+  const scopedProjectKeys = props.checkout ? new Set([scopedProjectKey(props.checkout)])
+    : project ? new Set(project.memberProjectRefs.map(scopedProjectKey)) : null;
   const now = new Date(useSnoozeWakeClock(threads)).toISOString();
   const list = partitionThreadList({ threads, scopedProjectKeys, delegatedUnderParent, now });
   const [settled, setSettled] = useState(false);
@@ -200,7 +206,8 @@ export function ChannelList(props: {
       : draftIds;
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [editing, setEditing] = useState<FolderRequest | null>(null);
-  const { roots, ungrouped } = buildFolders([...list.pinnedThreads, ...list.activeThreads], props.projectKeys);
+  const [moving, setMoving] = useState<Channel | null>(null);
+  const { roots, ungrouped } = buildFolders([...list.pinnedThreads, ...list.activeThreads]);
   const displayed = flattenFolders(roots, collapsed, activeKey, channelKey);
   const channels = [...displayed.flatMap((f) => f.shown), ...ungrouped];
   const subchats = subchatsByParent(threads);
@@ -221,9 +228,9 @@ export function ChannelList(props: {
       rows.set(channelKey(side), () => open(resolveThreadOpenRoute(channelRef(side), side, false)));
     }
   }
-  const focusedKey = sideKey && rows.has(sideKey) ? sideKey : routeKey && rows.has(routeKey) ? routeKey : activeKey;
+  const focusedKey = props.inRoom ? null : sideKey && rows.has(sideKey) ? sideKey : routeKey && rows.has(routeKey) ? routeKey : activeKey;
   useChannelShortcuts(threadRef, focusedKey, rows);
-  const menu = useChannelActions(activeKey, channels, open);
+  const menu = useChannelActions(activeKey, channels, open, setMoving);
   const renderChannel = (thread: Channel) => {
     const key = channelKey(thread);
     return (
@@ -250,19 +257,23 @@ export function ChannelList(props: {
     );
   };
   const groupFor = (folder: Folder) => folder.group ??
-    folderSnapshot(folder, props.projectKeys, threads).paths.get(folder.path) ??
+    folderSnapshot(folder, threads).paths.get(folder.path) ??
     { id: randomUUID(), name: folder.path };
+  const openFolderChannel = (ref: ScopedProjectRef, group: ThreadGroup) => {
+    props.hideDrawer();
+    openChannel(ref, "group-" + group.id, "conversation", group.name);
+  };
   const editFolder = async (event: MouseEvent, folder: Folder) => {
-    const snapshot = folderSnapshot(folder, props.projectKeys, readThreadShells());
+    const snapshot = folderSnapshot(folder, readThreadShells());
     const action = await chooseAction(event, [
+      ...(folder.group ? [{ id: "room", label: gt`Open channel room` }] : []),
       { id: "create", label: gt`New subfolder…` },
-      { id: "rename", label: gt`Rename folder…` },
+      { id: "rename", label: folder.group ? gt`Edit name and icon…` : gt`Rename folder…` },
       { id: "move", label: gt`Move folder…` },
-      ...(folder.group && !folder.children.size ? [{ id: "style", label: gt`Edit name and icon…` }] : []),
       { id: "ungroup", label: gt`Ungroup folder…`, separatorBefore: true },
     ]);
-    if (action === "style" && folder.group) {
-      openThreadGroupDialog({ kind: "rename", group: folder.group, threads: folder.direct });
+    if (action === "room" && folder.group) {
+      openFolderChannel(folder.ref, folder.group);
     } else if (action === "create" || action === "move" || action === "rename" || action === "ungroup") {
       setEditing({ action, folder, ...snapshot });
     }
@@ -270,6 +281,7 @@ export function ChannelList(props: {
 
   return (
     <>
+      {moving && <MoveChatDialog thread={moving} close={() => setMoving(null)} />}
       {editing && (
         <FolderDialog
           request={editing}
@@ -282,13 +294,15 @@ export function ChannelList(props: {
         <DraftRow
           key={id}
           id={id}
-          active={id === draftId}
+          active={!props.inRoom && id === draftId}
+          labels={project ? null : projectLabels}
           frozen={routeDraftComposer}
           terminals={terminals}
           open={() => openDraft(id)}
           reveal={reveal}
         />
       ))}
+      {roots.size > 0 && <div className="dc-section dc-chat-heading">{gt`Chat folders`}</div>}
       {displayed.map(({ folder, shown }) => (
         <section
           key={folder.key}
@@ -300,7 +314,7 @@ export function ChannelList(props: {
             <button
               type="button"
               aria-expanded={!collapsed.has(folder.key)}
-              title={folder.path}
+              title={[folder.path, projectLabels.get(scopedProjectKey(folder.ref))].filter(Boolean).join(" · ")}
               onClick={() => {
                 const next = new Set(collapsed);
                 if (!next.delete(folder.key)) next.add(folder.key);
@@ -319,15 +333,22 @@ export function ChannelList(props: {
               <PlusIcon />
             </button>
           </div>
+          {folder.group && !collapsed.has(folder.key) && (
+            <button type="button" className="dc-folder-room"
+              title={folder.group.name}
+              onClick={() => { if (folder.group) openFolderChannel(folder.ref, folder.group); }}>
+              <HashIcon size={14} /><span dir="auto">{folder.group.name}</span>
+            </button>
+          )}
           {shown.map(renderRow)}
         </section>
       ))}
       {(ungrouped.length > 0 || roots.size === 0) && (
-        <div className="dc-section">{roots.size ? gt`Ungrouped` : gt`Channels`}</div>
+        <div className="dc-section">{roots.size ? gt`Ungrouped chats` : gt`Chats`}</div>
       )}
       {ungrouped.map(renderRow)}
       {roots.size === 0 && ungrouped.length === 0 && (
-        <p className="dc-hint">{gt`No active chats. Start a new chat to open a channel.`}</p>
+        <p className="dc-hint">{gt`No active chats. Start a new chat above.`}</p>
       )}
       {shelves.snoozedCount > 0 && (
         <>
