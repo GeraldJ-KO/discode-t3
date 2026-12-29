@@ -24,6 +24,13 @@ export function previewAddress(
   from: ComposerThreadTarget,
   hasContext: () => boolean,
 ) {
+  const team = /^((?:@[a-z][a-z0-9_-]{0,31}[ \t,]+)+@[a-z][a-z0-9_-]{0,31}):(?:\s+|$)/i.exec(prompt);
+  if (team && !readLocalStorageValue("discode:native-sidebar", false, Schema.Boolean)) {
+    const name = team[1]!.split(/[ \t,]+/).map(s => s.slice(1)).join(",");
+    const detail: AddressRequest = { name, text: prompt.slice(team[0].length), blocked: hasContext() };
+    window.dispatchEvent(new CustomEvent("discode:team", { detail }));
+    return true;
+  }
   const match = /^@([a-z][a-z0-9_-]{0,31}):(?:\s+|$)/i.exec(prompt);
   if (!match) return false;
   if (readLocalStorageValue("discode:native-sidebar", false, Schema.Boolean)) return false;

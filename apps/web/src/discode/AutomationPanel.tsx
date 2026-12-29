@@ -1,4 +1,3 @@
-import { randomUUID } from "../lib/utils";
 import RestoreFolders from "./RestoreFolders";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
@@ -6,74 +5,30 @@ import { useState } from "react";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
 import { useSidebarMobile } from "../components/ui/sidebar";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
-import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import JobStart, { starters } from "./JobStart";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
+import { useProjects, useQuietThreadShell } from "../state/entities";
+import { projectSuffix } from "./workflowBundle";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
-
-const starters = [
-  { name: "discode-github-sync", label: "GitHub review" },
-  { name: "discode-wrike-sync", label: "Wrike ticket" },
-  { name: "discode-workplan", label: "Workplan" },
-];
-
-// Stock T3 exposes run inspection, approval and resume over the web session.
-// Start is a host CLI operation. Keep it explicit and never put text into a running shell.
-function ManualStart({ workflow, host }: { workflow: string; host: string }) {
-  const [title, setTitle] = useState("");
-  const [brief, setBrief] = useState("");
-  const [command, setCommand] = useState("");
-  const [copied, setCopied] = useState("");
-  const plan = workflow === "discode-workplan";
-  const github = workflow === "discode-github-sync";
-  const valid = plan ? Boolean(title.trim() && brief.trim())
-    : !title || (github ? /^[1-9]\d{0,9}$/.test(title) : /^[A-Za-z0-9_-]+$/.test(title));
-  return (
-    <form className="dc-box" onChange={() => { setCommand(""); setCopied(""); }}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (!valid) return;
-        const input = plan ? { title: title.trim(), brief: brief.trim() }
-          : !title ? {} : github ? { number: Number(title) } : { taskId: title };
-        // Keep the JSON a single argument even with apostrophes, newlines and smart quotes.
-        const json = JSON.stringify(input).replace(/['\u2018\u2019\u201a\u201b]/g,
-          (quote) => "\\u" + quote.charCodeAt(0).toString(16).padStart(4, "0"));
-        setCopied("");
-        setCommand("t3 workflow start " + workflow + " --key discode-" + randomUUID() + " --input '" + json + "'");
-      }}>
-      <label>{plan ? "Plan title" : github ? "Pull request number" : "Wrike API task ID"}
-        <input value={title} maxLength={128} onChange={(e) => setTitle(e.target.value)}
-          placeholder={plan ? "What should change?" : "Leave empty to check all new items"} />
-      </label>
-      {plan && <textarea aria-label="Workplan brief" rows={3} value={brief} maxLength={4000}
-        onChange={(e) => setBrief(e.target.value)} placeholder="Scope, constraints and completion criteria" />}
-      <small>Uses the project configured on {host}. Run the command in Bash or PowerShell 7.3+ on that host. Leave secrets out of the command.</small>
-      {!command ? <button className="dc-primary" disabled={!valid}>Prepare command</button> : (
-        <>
-          <textarea aria-label="Start command" readOnly rows={3} value={command} onFocus={(e) => e.target.select()} />
-          <div className="dc-line">
-            <button type="button" className="dc-primary" onClick={async () => {
-              try {
-                setCopied(await writeTextToClipboard(command) ? "Copied" : "Select and copy the command.");
-              } catch { setCopied("Select and copy the command."); }
-            }}>Copy command</button>
-            <small role="status">{copied || "Reuse this key when retrying."}</small>
-          </div>
-        </>
-      )}
-    </form>
-  );
-}
 
 function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; label: string; close: () => void; initialFilter: string }) {
   const navigate = useNavigate();
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId: id, input: {} }));
-  const [selected, select] = useState("");
+  const [selected, select] = useState<(typeof starters)[number]["name"] | "">("");
   const [filter, setFilter] = useState(initialFilter);
   const workflows = live.data?.workflows ?? [];
-  const jobs = workflows.filter((job) => job.name.startsWith("discode-"));
-  const available = starters.filter((item) => jobs.some((job) => job.name === item.name));
-  const runs = (live.data?.runs ?? []).filter((run) => run.workflow.startsWith("discode-") &&
+  const { shownTarget } = useShownThreadRouteTarget();
+  const active = useQuietThreadShell(shownTarget?.kind === "server" ? shownTarget.threadRef : null);
+  const installs = useProjects().filter(p => p.environmentId === id &&
+    workflows.some(w => w.name === "discode-workplan" + projectSuffix(p.id)));
+  const [choice, choose] = useState("");
+  const project = installs.find(p => p.id === (choice || active?.projectId)) ?? installs[0];
+  const suffix = project ? projectSuffix(project.id) : "";
+  const belongs = (name: string) => name.startsWith("discode-") && (suffix ? name.endsWith(suffix) : !name.includes("--"));
+  const jobs = workflows.filter(job => belongs(job.name));
+  const available = starters.filter((item) => jobs.some((job) => job.name === item.name + suffix));
+  const runs = (live.data?.runs ?? []).filter((run) => belongs(run.workflow) &&
     run.status !== "skipped" && (!filter || run.workflow.startsWith("discode-" + filter)));
   const needsInput = new Set(live.data?.questions.map((item) => item.runId));
   const open = (page: { run?: string; view?: "queue"; definitions?: true }) => {
@@ -87,12 +42,17 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
         <button className="dc-subtle" onClick={() => open({ view: "queue" })}>Needs you · {needsInput.size}</button>
         <button className="dc-subtle" onClick={() => open({ definitions: true })}>Definitions</button>
       </div>
+      {project && <label>Automation project
+        <select value={project.id} onChange={e => { choose(e.target.value); select(""); }}>
+          {installs.map(p => <option key={p.id} value={p.id}>{p.title} · {p.workspaceRoot}</option>)}
+        </select>
+      </label>}
       {live.error && <p role="alert">{live.error} <button onClick={live.refresh}>Retry</button></p>}
       {live.data?.definition?.problem && <p role="alert">{live.data.definition.problem}</p>}
       {!live.data && !live.error && <p>Reading workflows…</p>}
       {live.data && jobs.length === 0 && <div className="dc-box">
         <strong>Install on {label}</strong>
-        <p>Copy the files from <code>discode/workflows</code> into the workflow folder on this machine. Set the project in <code>discode/config.ts</code> and enable the sources you use. Each inbox should run on one host.</p>
+        <p>Open Integrations and choose a repository on this machine. Each inbox should run on one host.</p>
       </div>}
       {jobs.length > 0 && (
         <>
@@ -103,9 +63,9 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
                 onClick={() => select(selected === starter.name ? "" : starter.name)}>{starter.label}</button>
             ))}
           </div>
-          {available.some((s) => s.name === selected) && <ManualStart key={selected} workflow={selected} host={label} />}
+          {selected && available.some((s) => s.name === selected) && <JobStart key={selected + suffix} suffix={suffix} workflow={selected} id={id} runs={live.data?.runs ?? []} inspect={run => open({ run })} />}
           {jobs.filter((job) => job.triggers.length > 0).map((job) => (
-            <small key={job.name}>{job.name} · {job.triggers.join(", ")}</small>
+            <small key={job.name}>{job.name.split("--")[0]} · {job.triggers.join(", ")}</small>
           ))}
           <div className="dc-line dc-wrap">
             {["", "github", "wrike", "workplan"].map((kind, index) => (
@@ -118,7 +78,7 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
             {runs.slice(0, 40).map((run) => (
               <button key={run.runId} className="dc-row" onClick={() => open({ run: run.runId })}>
                 <span className="dc-fill"><strong>{run.title || run.workflow}</strong>
-                  <small>{run.workflow} · {new Date(run.updatedAt).toLocaleString()}</small></span>
+                  <small>{run.workflow.split("--")[0]} · {new Date(run.updatedAt).toLocaleString()}</small></span>
                 <span className="dc-status">{needsInput.has(run.runId) ? "Needs you" : run.status}</span>
               </button>
             ))}
@@ -159,6 +119,7 @@ export default function AutomationPanel({ close, host: initialHost, filter }: { 
         </select>
       </label>
       <div className="dc-line dc-wrap">
+        <button className="dc-subtle" onClick={() => window.dispatchEvent(new Event("discode:settings"))}>Integrations</button>
         <button className="dc-subtle" onClick={() => { leave(); void navigate({ to: "/settings/scheduled-tasks",
           search: { machine: id, environmentId: id } }); }}>Schedules &amp; webhooks</button>
         <button className="dc-subtle" onClick={() => { leave(); void navigate({ to: "/settings/worktrees",

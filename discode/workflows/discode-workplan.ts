@@ -1,24 +1,34 @@
-import { project } from "./discode/config.ts";
+import { workflowName, project } from "./discode/config.ts";
 import { asks, implement } from "./discode/implementation.ts";
 
+const Text = Schema.String.check(Schema.isPattern(/\S/));
+const Plan = {
+  title: Text,
+  brief: Text,
+  url: Schema.optional(Schema.String.check(Schema.isPattern(/^https?:\/\//))),
+};
+
 if (project) {
-  T3.workflow(
-    "discode-workplan",
-    {
-      version: 1,
-      asks,
-      payload: Schema.Struct({
-        title: Schema.String.check(Schema.isPattern(/\S/)),
-        brief: Schema.String.check(Schema.isPattern(/\S/)),
-        url: Schema.optional(Schema.String.check(Schema.isPattern(/^https?:\/\//))),
+  for (const version of [1, 2]) {
+    const payload = Schema.Struct({
+      ...Plan,
+      ...(version === 1 ? {} : {
+        assignees: Schema.optional(
+          Schema.Array(Schema.Struct({ name: Text, instanceId: Text, model: Text }))
+            .check(Schema.isMinLength(1), Schema.isMaxLength(6)),
+        ),
       }),
-    },
-    Effect.fn(function* (input, run) {
-      if (input.url) {
-        if (!URL.canParse(input.url)) return yield* T3.stop("Invalid workplan URL.");
-        yield* T3.subject(input.url);
-      }
-      return yield* implement({ ...input, source: "workplan", runId: run.id });
-    }),
-  );
+    });
+    T3.workflow(
+      workflowName("discode-workplan"),
+      { version, asks, payload },
+      Effect.fn(function* (input, run) {
+        if (input.url) {
+          if (!URL.canParse(input.url)) return yield* T3.stop("Invalid workplan URL.");
+          yield* T3.subject(input.url);
+        }
+        return yield* implement({ ...input, source: "workplan", runId: run.id, legacy: version === 1 });
+      }),
+    );
+  }
 }
