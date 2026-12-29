@@ -10,7 +10,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
 import { useEnvironments } from "../state/environments";
 import { serverEnvironment } from "../state/server";
-import { workingChatIdle as idle } from "./threadSafety";
+import { workingChatIdle as idle, readSettlementPolicy } from "./threadSafety";
 import type { RoomData } from "./roomState";
 
 const finished = (run: WorkflowRun) => ["completed", "stopped", "skipped", "cancelled"].includes(run.status);
@@ -48,7 +48,8 @@ export default function Settlement({ project, roomId, room, save, threads, runs,
   const selection = eligible.filter(t => selected.includes(t.id));
   const worktrees = new Set(selection.flatMap(t => t.worktreePath ? [t.worktreePath] : []));
   const branches = new Set(selection.flatMap(t => t.branch ? [t.branch] : []));
-  const signature = JSON.stringify([selection.map(t => [t.id, t.branch, t.worktreePath]), scripts]);
+  const policy = JSON.stringify({ root: project.workspaceRoot, scripts });
+  const signature = JSON.stringify([selection.map(t => [t.id, t.branch, t.worktreePath]), policy]);
   const disabled = pending || busy || !config;
   const toggle = (values: readonly ThreadId[], threadId: ThreadId) =>
     values.includes(threadId) ? values.filter(v => v !== threadId) : [...values, threadId];
@@ -60,7 +61,7 @@ export default function Settlement({ project, roomId, room, save, threads, runs,
     setBusy(true);
     const failed: string[] = [];
     try {
-      for (const t of selection) {
+      for (const [index, t] of selection.entries()) {
         const ref = scopeThreadRef(id, t.id);
         try {
           if (t.workflowRun) {
@@ -73,6 +74,14 @@ export default function Settlement({ project, roomId, room, save, threads, runs,
                 !response.value.steps.some(s => s.threadId === t.id && (!s.environmentId || s.environmentId === id))) {
               failed.push(t.title); continue;
             }
+          }
+          if (JSON.stringify(readSettlementPolicy(id, project.id)) !== policy) {
+            const remaining = selection.slice(index).map(chat => chat.title);
+            tell((index - failed.length) + " settlements confirmed. The project, connection or settlement action changed. Review before continuing. Skipped or unavailable · " +
+              [...failed, ...remaining].join(", "));
+            select([]);
+            confirm("");
+            return;
           }
           const latest = readThreadShell(ref);
           if (!latest || latest.projectId !== project.id || !isLinked(latest) || !idle(latest) ||

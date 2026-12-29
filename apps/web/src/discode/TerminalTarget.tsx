@@ -4,18 +4,19 @@ import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import { useQuietThreadShells } from "../state/entities";
 import { useEnvironments } from "../state/environments";
 
-const selected = new Map<EnvironmentId, ThreadId>();
+const selected = new Map<string, ThreadId>();
+const selectionKey = (host: EnvironmentId, project?: ProjectId) => JSON.stringify([host, project]);
 const listeners = new Set<() => void>();
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
-export function useTerminalTarget(id: EnvironmentId) {
+export function useTerminalTarget(id: EnvironmentId, projectId?: ProjectId) {
   const { shownTarget } = useShownThreadRouteTarget();
-  const explicit = useSyncExternalStore(subscribe, () => selected.get(id));
+  const explicit = useSyncExternalStore(subscribe, () => selected.get(selectionKey(id, projectId)));
   return explicit ? { environmentId: id, threadId: explicit }
     : shownTarget?.kind === "server" && shownTarget.threadRef.environmentId === id ? shownTarget.threadRef : null;
 }
 
 export function TerminalTarget({ id, projectId }: { id: EnvironmentId; projectId?: ProjectId | undefined }) {
-  const ref = useTerminalTarget(id);
+  const ref = useTerminalTarget(id, projectId);
   const { environments } = useEnvironments();
   const label = environments.find(h => h.environmentId === id)?.label;
   const chats = useQuietThreadShells().filter(t => t.environmentId === id && !t.archivedAt && !t.workflowRun && !t.handoff);
@@ -25,8 +26,8 @@ export function TerminalTarget({ id, projectId }: { id: EnvironmentId; projectId
     <label>Attach fresh terminals to this saved chat on {label}
       <select value={chosen?.id ?? ""} onChange={e => {
         const thread = chats.find(t => t.id === e.target.value);
-        if (thread) selected.set(id, thread.id);
-        else selected.delete(id);
+        if (thread) selected.set(selectionKey(id, projectId), thread.id);
+        else selected.delete(selectionKey(id, projectId));
         listeners.forEach(fn => fn());
       }}>
         <option value="">Choose a working chat or follow the open chat</option>

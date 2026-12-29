@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { workingChatIdle } from "./threadSafety";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type EnvironmentId, type ProjectId, type ThreadId, type MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -43,7 +43,8 @@ export default function Conversation({ id, projectId, members, targets, open, re
   const [loading, setLoading] = useState(false);
   const [limit, setLimit] = useState(80);
   const [pages, setPages] = useState<Record<string, readonly ChannelPost[]>>({});
-  const [retry, setRetry] = useState<ChannelPost>();
+  const [retry, setRetry] = useState<{ post: ChannelPost; ids: readonly MessageId[] }>();
+  const [confirmed, setConfirmed] = useState<ReadonlySet<MessageId>>(() => new Set());
   const lock = useRef(false);
   const send = useOrchestrationCommand(startComposerTurn, { reportFailure: false });
   const earlier = useAtomCommand(threadEnvironment.loadEarlierHistory, { reportFailure: false });
@@ -57,15 +58,16 @@ export default function Conversation({ id, projectId, members, targets, open, re
   const messages = useAtomValue(feed);
   const posts = useMemo(() => [...Object.values(pages).flat(), ...(room.posts ?? [])], [pages, room.posts]);
   const indexed = useMemo(() => new Set(posts.flatMap(p => p.to.map(a => a.messageId))), [posts]);
-  const seen = useMemo(() => new Set(messages.map(({ m }) => m.id)), [messages]);
+  const seen = useMemo(() => new Set([...confirmed, ...messages.map(({ m }) => m.id)]), [confirmed, messages]);
   const entries = useMemo(() => [
     ...messages.filter(({ m }) => !indexed.has(m.id)).map(({ m, agent, at }) => ({
-      key: agent.threadId + "/" + m.id, at, body: m.text, thread: agent.threadId, delivery: "",
+      key: agent.threadId + "/" + m.id, at, body: m.text, thread: agent.threadId, delivery: "", recovery: undefined,
       author: (m.role === "user" ? "You → " : "") + "@" + agent.name,
     })),
     ...posts.map(post => ({
       key: post.id, at: Date.parse(post.at), body: post.text, thread: undefined,
-      delivery: post.to.length ? post.to.filter(a => seen.has(a.messageId)).length + "/" + post.to.length + " found in loaded chats" : "",
+      delivery: post.to.length ? post.to.filter(a => seen.has(a.messageId)).length + "/" + post.to.length + " confirmed here" : "",
+      recovery: post.to.some(a => a.commandId && !seen.has(a.messageId)) ? post : undefined,
       author: post.to.length ? "You → " + post.to.map(m => "@" + m.name).join(" ") : "Channel note",
     })),
   ].sort((a, b) => b.at - a.at), [messages, indexed, posts, seen]);
@@ -103,18 +105,19 @@ export default function Conversation({ id, projectId, members, targets, open, re
     if (result._tag !== "Success") return false;
     return save({ ...room, pages: [...(room.pages ?? []), token], posts: [post] });
   };
-  // Save the intent before dispatch. A native user message with the matching
-  // message ID is the delivery record. A retry reuses only unconfirmed IDs.
-  const deliver = async (note: boolean, previous?: ChannelPost) => {
+  // T3 journals command IDs separately from message IDs. Persist both before
+  // sending so another client can replay a lost reply without starting a new turn.
+  // Older posts have no command ID and cannot be safely replayed.
+  const deliver = async (note: boolean, previous?: typeof retry) => {
     if (lock.current || room.archived || pending || request?.blocked) return;
     if (!previous && (!text.trim() || (!note && (missing.length || !recipients.length)))) return;
     lock.current = true;
     setBusy(true);
     setStatus("");
-    const post: ChannelPost = previous ?? {
+    const post: ChannelPost = previous?.post ?? {
       id: randomUUID(), at: new Date().toISOString(),
       text: text.trim() + (share && context && !note ? "\n\nRecent replies\n" + context : "") + (quote ? "\n\nQuoted context\n" + quote : ""),
-      to: note ? [] : recipients.map(m => ({ ...m, messageId: newMessageId() })),
+      to: note ? [] : recipients.map(m => ({ ...m, messageId: newMessageId(), commandId: CommandId.make(randomUUID()) })),
     };
     try {
       if (!previous) {
@@ -123,27 +126,31 @@ export default function Conversation({ id, projectId, members, targets, open, re
         setText(""); setQuote(""); setShare(false);
       }
       if (note) { setStatus("Note saved to this channel."); return; }
-      const outcomes = await Promise.allSettled(post.to.map(async agent => {
-        if (!members.some(m => m.name === agent.name && m.threadId === agent.threadId)) return false;
+      const batch = post.to.filter(a => !previous || previous.ids.includes(a.messageId));
+      const outcomes = await Promise.allSettled(batch.map(async agent => {
+        if (seen.has(agent.messageId)) return true;
+        if (!agent.commandId || !members.some(m => m.name === agent.name && m.threadId === agent.threadId)) return false;
         const ref = scopeThreadRef(id, agent.threadId);
         const shell = readThreadShell(ref);
         if (!shell || shell.projectId !== projectId || shell.workflowRun || !workingChatIdle(shell)) return false;
         if (appAtomRegistry.get(environmentThreadDetails.threadAtom(ref))?.projection.messages.some(m => m.id === agent.messageId)) return true;
         const response = await send({ environmentId: id, input: {
-          threadId: shell.id, runtimeMode: shell.runtimeMode, modelSelection: shell.modelSelection,
+          commandId: agent.commandId, threadId: shell.id, runtimeMode: shell.runtimeMode, modelSelection: shell.modelSelection,
           interactionMode: shell.interactionMode, dispatchMode: "start", resendAfterSocketLoss: false,
           message: { messageId: agent.messageId, role: "user", attachments: [],
             text: "[Channel · " + post.to.map(m => "@" + m.name).join(" ") + " · you are @" + agent.name + "]\n" + post.text },
         } });
         return response._tag === "Success";
       }));
-      const failed = post.to.filter((_, i) => {
+      const failed = batch.filter((_, i) => {
         const item = outcomes[i]; return item?.status !== "fulfilled" || !item.value;
       });
-      setRetry(failed.length ? { ...post, to: failed } : undefined);
+      const accepted = batch.filter(a => !failed.includes(a));
+      setConfirmed(current => new Set([...current, ...accepted.map(a => a.messageId)]));
+      setRetry(failed.length ? { post, ids: failed.map(a => a.messageId) } : undefined);
       setStatus(failed.length ? "Unconfirmed · " + failed.map(a => "@" + a.name).join(", ") +
-        ". Inspect these working chats before retrying. " + (post.to.length - failed.length) + " confirmed."
-        : "Sent to " + post.to.map(a => "@" + a.name).join(" "));
+        ". Inspect these working chats before retrying. " + accepted.length + " confirmed."
+        : "Confirmed by " + accepted.map(a => "@" + a.name).join(" "));
     } catch { setStatus("Host connection interrupted. Check the channel and working chats before resending."); }
     finally { lock.current = false; setBusy(false); }
   };
@@ -151,12 +158,16 @@ export default function Conversation({ id, projectId, members, targets, open, re
   return <>
     <div className="dc-feed" aria-label="Channel history">
       {!entries.length && <p className="dc-pad">Post a note or add agents from this project. Select recipients or address them with @names.</p>}
-      {entries.slice(0, limit).map(({ key, body, thread, at, author, delivery }) =>
+      {entries.slice(0, limit).map(({ key, body, thread, at, author, delivery, recovery }) =>
         <article key={key}>
           <div className="dc-line dc-wrap">
             {thread ? <button className="dc-subtle" onClick={() => void open(thread)}>{author}</button> : <strong>{author}</strong>}
             <small>{new Date(at).toLocaleString()}</small>
             {delivery && <small>{delivery}</small>}
+            {recovery && !retry && <button className="dc-subtle" disabled={disabled || pending}
+              onClick={() => setRetry({ post: recovery, ids: recovery.to.filter(a => a.commandId && !seen.has(a.messageId)).map(a => a.messageId) })}>
+              Review delivery
+            </button>}
             <button className="dc-subtle" disabled={!body || disabled} onClick={() =>
               setQuote(author + "\n" + body.slice(0, 4000))}>Quote</button>
           </div>
@@ -187,6 +198,11 @@ export default function Conversation({ id, projectId, members, targets, open, re
       <textarea aria-label="Channel message" rows={3} maxLength={16000} value={text} disabled={disabled}
         placeholder="@Astra @Reviewer please review…" onChange={e => setText(e.target.value)}/>
       {missing.length > 0 && <p role="alert">Unknown agent · {missing.join(", ")}</p>}
+      {retry && <div className="dc-box">
+        <strong>Check delivery to {retry.post.to.filter(a => retry.ids.includes(a.messageId)).map(a => "@" + a.name).join(", ")}</strong>
+        <div className="dc-message">{retry.post.text}</div>
+        <small>Older replies may be outside the loaded history. Retry uses each original T3 command ID. A previously rejected command stays rejected. Check the working chat before sending a new post.</small>
+      </div>}
       <div className="dc-line dc-wrap">
         <button className="dc-primary" disabled={disabled || pending || !roster || !text.trim() || !!missing.length || !!retry}
           onClick={() => void deliver(false)}>{busy ? "Saving…" : roster ? "Send to " + roster : "Choose recipients"}</button>

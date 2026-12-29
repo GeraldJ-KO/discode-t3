@@ -8,7 +8,7 @@ import { terminalEnvironment } from "../state/terminal";
 import { randomUUID } from "../lib/utils";
 import { useEnvironments } from "../state/environments";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
-import { useProjects, useQuietThreadShell } from "../state/entities";
+import { useQuietThreadShell } from "../state/entities";
 import { useTerminalTarget } from "./TerminalTarget";
 import { useAtomCommand } from "../state/use-atom-command";
 import { serverEnvironment } from "../state/server";
@@ -23,7 +23,8 @@ export type JobName = typeof jobTypes[number];
 
 // No user input or credential goes into shell syntax. A fresh terminal runs
 // fixed Node code. Only the child process has the random acknowledgment token.
-const node = (lines: string[]) => 'node -e "const p=JSON.parse(process.env.DISCODE_REQUEST);let result=0;try{' +
+const node = (lines: string[]) => 'node -e "const p=JSON.parse(Array.from({length:Number(process.env.DISCODE_PARTS)},' +
+  '(_,i)=>process.env[\'DISCODE_REQUEST_\'+i]).join(\'\'));let result=0;try{' +
   lines.join(";") + ';console.log(p.ack+result+String.fromCharCode(46))}catch(e){console.log(p.ack+String.fromCharCode(45,46));process.exitCode=1}"';
 const fs = "const f=require('node:fs'),path=require('node:path')";
 const ensure = [
@@ -105,8 +106,7 @@ function completion(ref: ScopedThreadRef, terminalId: string, pid: number, ack: 
 
 export function useHostActions(id: EnvironmentId, projectId?: ProjectId) {
   const { environments } = useEnvironments();
-  const ref = useTerminalTarget(id);
-  const scratch = useProjects().find(project => project.environmentId === id && project.isScratch);
+  const ref = useTerminalTarget(id, projectId);
   const current = useQuietThreadShell(ref);
   const host = environments.find(item => item.environmentId === id);
   const config = host?.serverConfig?.keybindingsConfigPath ?? "";
@@ -140,9 +140,13 @@ export function useHostActions(id: EnvironmentId, projectId?: ProjectId) {
       const terminalId = "discode-" + randomUUID();
       const ack = "dc" + randomUUID().replaceAll("-", "");
       const payload = JSON.stringify({ ...request, home, file, ack });
-      if (payload.length > 8192) throw new Error("Reduce the length of the request.");
+      // A 4,000-character brief can exceed one terminal environment value
+      // after JSON escaping. Split on code points to preserve surrogate pairs.
+      const segments = payload.match(/[\s\S]{1,4000}/gu) ?? [];
+      if (segments.length + parts.length >= 128) throw new Error("Reduce the length of the request.");
       const threadId = ref.threadId;
-      const env: Record<string, string> = { DISCODE_REQUEST: payload };
+      const env: Record<string, string> = { DISCODE_PARTS: String(segments.length) };
+      segments.forEach((part, i) => { env["DISCODE_REQUEST_" + i] = part; });
       parts.forEach((part, i) => { env["DISCODE_TOOL_" + i] = part; });
       const opened = await open({ environmentId: id, input: { threadId, terminalId, cwd: home, env } });
       if (opened._tag !== "Success" || !opened.value.pid) throw new Error("Could not open a dedicated terminal.");
@@ -166,14 +170,14 @@ export function useHostActions(id: EnvironmentId, projectId?: ProjectId) {
   };
   return {
     message, busy, disabled, hostName: host?.label, thread: current?.title, home,
-    start: (name: JobName, input: object, key: string, suffix = "", onStarted?: (runId: string) => void) => {
+    start: (name: JobName, input: object, key: string, suffix = "", onStarted?: (runId: string) => void, receiptRoot?: string) => {
       if ((suffix && !/^--[a-f0-9]+$/.test(suffix)) || !jobTypes.includes(name) || !/^[a-z0-9-]{1,100}$/i.test(key)) return Promise.resolve(false);
-      return run(launch, { name: name + suffix, input, key, receipts: onStarted ? scratch?.workspaceRoot : undefined }, undefined, [], onStarted);
+      return run(launch, { name: name + suffix, input, key, receipts: receiptRoot }, undefined, [], onStarted);
     },
     previewCleanup: (projectRoot: string, args: string[]) =>
       args.includes("--apply") ? Promise.resolve(false) : run(preview, { projectRoot, args }),
     installCleanup: async (source: string) => {
-      const parts = source.match(/[\s\S]{1,6000}/g) ?? [];
+      const parts = source.match(/[\s\S]{1,4000}/gu) ?? [];
       if (!parts.length || !crypto.subtle) {
         report("Use the desktop app or a secure browser to install this helper.");
         return false;
