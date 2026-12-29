@@ -1,0 +1,69 @@
+.dc-panel {
+  --dc-accent: light-dark(#4354c0, #aab4ff);
+  --dc-action: light-dark(#4c56c7, #525dcc);
+  --dc-row: color-mix(in srgb, currentColor 6%, transparent);
+  --dc-stroke: color-mix(in srgb, currentColor 14%, transparent);
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dc-panel :is(input, textarea, select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--dc-row);
+  border: 1px solid var(--dc-stroke);
+  border-radius: 7px;
+  font: inherit;
+  color: inherit;
+  resize: vertical;
+}
+.dc-panel select option { background: var(--background); color: var(--foreground); }
+.dc-panel label { display: grid; gap: 5px; }
+.dc-panel :is(button, select) { cursor: pointer; }
+.dc-panel :is(button, input, textarea, select):focus-visible { outline: 2px solid var(--dc-accent); outline-offset: 1px; }
+.dc-panel button:disabled { opacity: .45; cursor: default; }
+.dc-panel small, .dc-panel p { color: var(--muted-foreground); }
+.dc-panel [role="alert"] { color: light-dark(#ac2132, #ffacb0); }
+.dc-panel code, .dc-panel .dc-status { color: var(--dc-accent); }
+.dc-panel .dc-line { display: flex; gap: 7px; align-items: center; min-width: 0; }
+.dc-panel .dc-wrap { flex-wrap: wrap; }
+.dc-panel .dc-box { display: grid; min-width: 0; gap: 10px; padding: 12px; border: 1px solid var(--dc-stroke); border-radius: 10px; }
+.dc-panel .dc-list { display: grid; gap: 4px; min-width: 0; max-height: 255px; overflow: auto; padding: 3px; }
+.dc-panel .dc-row { display: flex; flex: 1; min-width: 0; align-items: center; gap: 10px; border-radius: 8px; padding: 8px; text-align: left; }
+.dc-panel .dc-avatar { font-weight: 650; background: var(--dc-action); color: white; border-radius: 50%; display: grid; place-items: center; flex: none; width: 30px; height: 30px; }
+.dc-panel .dc-fill { min-width: 0; flex: 1; }
+.dc-panel .dc-fill > * { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.dc-panel :is(.dc-primary, .dc-subtle) { padding: 7px 11px; font-weight: 550; font-size: 12px; border-radius: 7px; flex-shrink: 0; }
+.dc-panel .dc-primary { background: var(--dc-action); color: white; }
+.dc-panel .dc-primary:hover:enabled { filter: brightness(1.1); }
+.dc-panel .dc-subtle, .dc-panel .dc-row:hover { background: var(--dc-row); }
+.dc-panel .dc-subtle:hover, .dc-panel [aria-pressed=true] { color: var(--dc-accent); background: color-mix(in srgb, var(--dc-accent) 15%, transparent); }
+.dc-panel summary { cursor: pointer; font-weight: 550; }
+.dc-panel details > :not(summary) { margin-top: 8px; }
+
+/* Change conversation colors only while the Discode layout and dark appearance
+   are active. Keep T3's terminal, syntax, diff and approval colors intact. */
+html.dark [data-slot="sidebar-wrapper"]:has(.dc-sidebar) [data-chat-column] {
+  --background: #292b32;
+  --message-surface: #383e51;
+  --message-action: #5764cc;
+  --message-action-hover: #6472dc;
+  --message-action-foreground: #fff;
+  --toolbar-background: #31343d;
+  --toolbar-border: #434752;
+  --surface-raised: #333640;
+  background-color: var(--background);
+}
+html.dark [data-slot="sidebar-wrapper"]:has(.dc-sidebar) [data-chat-header] {
+  background-color: #25272e;
+  box-shadow: inset 0 -1px #18191f;
+}
+html.dark [data-slot="sidebar-wrapper"]:has(.dc-sidebar) [data-chat-composer-main-surface="true"]:focus-within {
+  outline: 1px solid #7784df;
+  outline-offset: 1px;
+}
