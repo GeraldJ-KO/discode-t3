@@ -27,6 +27,7 @@ import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
+import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { readLocalApi } from "../localApi";
 import { isModelPickerOpen } from "../modelPickerVisibility";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
@@ -51,10 +52,14 @@ export function channelKey(channel: Channel) {
   return scopedThreadKey(channelRef(channel));
 }
 
-export async function chooseAction(event: MouseEvent, items: ContextMenuItem[]) {
-  event.preventDefault();
+export async function chooseAction(event: MouseEvent | null, items: ContextMenuItem[]) {
+  event?.preventDefault();
   const api = readLocalApi();
   if (!api) return null;
+  if (!event) {
+    const result = await settlePromise(() => api.contextMenu.show(items));
+    return result._tag === "Success" ? result.value : null;
+  }
   const rect = event.currentTarget.getBoundingClientRect();
   const position = event.type === "click"
     ? { x: rect.left, y: rect.bottom }
@@ -181,6 +186,15 @@ export function useChannelActions(
   return useStableCallback(async (event: MouseEvent, thread: Channel) => {
     const { environmentId } = thread;
     const ref = channelRef(thread);
+    if (thread.lineage.sideChat) {
+      const where = await chooseAction(event, [
+        { id: "panel", label: gt`Open beside parent` },
+        { id: "main", label: gt`Open in main chat` },
+      ]);
+      if (where === "main") navigate(ref);
+      if (where === "panel") navigate(resolveThreadOpenRoute(ref, thread, false));
+      return;
+    }
     const canEdit = readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
     const canTriage = threadTriagePermitted(environmentId);
     const items: ContextMenuItem[] = [{ id: "open", label: gt`Open thread` }];

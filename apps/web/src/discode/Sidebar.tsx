@@ -5,7 +5,7 @@ import {
 import {
   pickableProjectGroups, selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { threadGroupDestinations, threadGroupName } from "@t3tools/client-runtime/state/thread-groups";
+import { threadGroupDestinations } from "@t3tools/client-runtime/state/thread-groups";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -16,14 +16,13 @@ import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import {
   ArchiveIcon, ArrowLeftIcon, ArrowRightIcon, BotIcon, CalendarClockIcon, CheckIcon,
-  ChevronDownIcon, FolderPlusIcon, GitPullRequestIcon, HashIcon, LayoutGridIcon,
-  PanelLeftIcon, PlusIcon, SearchIcon, SettingsIcon, SquarePenIcon, TicketIcon,
+  ChevronDownIcon, FolderPlusIcon, GitPullRequestIcon, HashIcon, HistoryIcon, ListChecksIcon, MessagesSquareIcon,
+  PanelLeftIcon, PlugIcon, SearchIcon, SettingsIcon, SquarePenIcon, TicketIcon,
   WorkflowIcon, XIcon,
 } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 
 import { openCommandPalette } from "../commandPaletteBus";
-import { ProjectFavicon } from "../components/ProjectFavicon";
 import NativeSidebar from "../components/Sidebar";
 import { readIssueListPreferences } from "../components/issue/issueListPreferences";
 import { readPullRequestListPreferences } from "../components/pullRequest/pullRequestListPreferences";
@@ -38,6 +37,7 @@ import { SidebarTrigger, useSidebarMobile } from "../components/ui/sidebar";
 import { toastManager } from "../components/ui/toast";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
+import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useClientSettings, useUpdateEnvironmentSettings } from "../hooks/useSettings";
@@ -59,7 +59,11 @@ import { resolveActiveThreadRouteRef } from "../threadRoutes";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { ChannelList } from "./ChannelList";
 import { chooseAction, type Channel } from "./channelActions";
+import mark from "./mark.svg?url";
+import { ProjectRail } from "./navigation/ProjectRail";
+import { folderPath } from "./navigation/folders";
 import "./sidebar.css";
+import "./navigation/chat.css";
 
 type Props = {
   routeReveal: SidebarRouteReveal;
@@ -111,7 +115,7 @@ function NewFolder(props: {
   const { target, host, threads, start, cancel } = props;
   const gt = useGT();
   const [text, setText] = useState("");
-  const name = threadGroupName(text);
+  const name = folderPath(text);
   const enabled = useAtomValue(serverEnvironment.threadGroupsEnabledAtom(target.environmentId));
   const canEnable = useEnvironmentScope(target.environmentId, AuthSettingsWriteScope);
   const update = useUpdateEnvironmentSettings(target.environmentId);
@@ -191,11 +195,14 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
   const writable = useEnvironmentsWithScope(hosts, AuthOrchestrationOperateScope);
   const hostLabels = new Map(hosts.map((host) => [host.environmentId, host.label] as const));
   const groupByProject = new Map<string, SidebarProjectSnapshot>();
+  const projectKeys = new Map<string, string>();
+  const { canPinProjectGroup, setProjectGroupPinned } = useProjectPin();
   const labels = new Map<string, string>();
   for (const group of groups) {
     for (const member of group.memberProjectRefs) {
       const key = scopedProjectKey(member);
       groupByProject.set(key, group);
+      projectKeys.set(key, group.projectKey);
       labels.set(key, [group.displayName, hostLabels.get(member.environmentId)].filter(Boolean).join(" · "));
     }
   }
@@ -266,7 +273,7 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
     if (target && project) void handleNewThread(readNewThreadProjectRef(target));
     else openCommandPalette({ open: groups.length === 0 ? "add-project" : "new-thread-in" });
   };
-  const startInFolder = async (event: MouseEvent, group: ThreadGroup, members: readonly Channel[]) => {
+  const startInFolder = async (event: MouseEvent | null, group: ThreadGroup, members: readonly Channel[]) => {
     const destinations = threadGroupDestinations({
       members,
       projectLabel: (ref) => available(ref) && readEnvironmentThreadGroupsEnabled(ref.environmentId)
@@ -297,11 +304,17 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
         detail: member.workspaceRoot,
         disabled: !available(scopeProjectRef(member.environmentId, member.id)),
       })),
-      { id: "settings", label: gt`Project settings`, separatorBefore: true },
+      ...(canPinProjectGroup(group) ? [{
+        id: "pin",
+        label: group.pinned ? gt`Unpin project` : gt`Pin project`,
+        separatorBefore: true,
+      }] : []),
+      { id: "settings", label: gt`Project settings`, separatorBefore: !canPinProjectGroup(group) },
       { id: "add", label: gt`Add project` },
     ]);
     if (!action) return;
     if (action === "add") return addProject();
+    if (action === "pin") return setProjectGroupPinned(group, !group.pinned);
     if (action === "settings") {
       closeDrawer();
       void navigate({
@@ -314,6 +327,9 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
     if (member) startIn(scopeProjectRef(member.environmentId, member.id));
   };
   const selectedTitle = project?.displayName ?? gt`All projects`;
+  const hostSummary = project && (project.groupedProjectCount > 1
+    ? gt`Checkouts · ${{ count: project.groupedProjectCount }}`
+    : hostLabels.get(project.environmentId) ?? project.environmentId);
   const targetHost = target ? hostLabels.get(target.environmentId) ?? target.environmentId : null;
   const search = () => {
     closeDrawer();
@@ -329,43 +345,27 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
             if (isSidebarUtilityPage(path)) void backToApp();
             else void navigate({ to: "/" });
           }}>
-            <HashIcon size={17} /> Discode
+            <img src={mark} alt="" width={20} height={20} /> Discode
           </button>
           {isElectron && <HistoryControls />}
         </div>
         <div className="dc-body">
-          <div className="dc-rail" aria-label={gt`Projects`}>
-            <button type="button" aria-pressed={!project} title={gt`All projects`} aria-label={gt`All projects`} onClick={() => select(null)}>
-              <LayoutGridIcon size={20} />
-            </button>
-            <hr />
-            {groups.map((group) => {
-              const tooltip = [group.displayName, ...group.memberProjects.map((p) =>
-                `${p.environmentLabel ?? p.environmentId} · ${p.workspaceRoot}`,
-              )].join("\n");
-              return (
-                <button
-                  key={group.projectKey}
-                  type="button"
-                  title={tooltip}
-                  aria-label={tooltip}
-                  aria-pressed={group.projectKey === project?.projectKey}
-                  onClick={() => select(group)}
-                  onContextMenu={(event) => void projectMenu(event, group)}
-                >
-                  <ProjectFavicon project={group} fallbackProjects={group.memberProjects} monogramTitle={group.displayName} className="size-6" defer />
-                </button>
-              );
-            })}
-            <button type="button" className="dc-add" title={gt`Add project`} aria-label={gt`Add project`} onClick={addProject}>
-              <PlusIcon size={22} />
-            </button>
-          </div>
+          <ProjectRail
+            groups={groups}
+            selected={project}
+            select={select}
+            menu={projectMenu}
+            add={addProject}
+            threads={threads}
+            projects={projectKeys}
+            online={online}
+          />
           <div className="dc-main">
             <div className="dc-heading">
               {project ? (
                 <button type="button" title={selectedTitle} onClick={(event) => void projectMenu(event, project)}>
-                  <span dir="auto">{selectedTitle}</span><ChevronDownIcon size={14} />
+                  <span dir="auto">{selectedTitle}<small>{hostSummary}</small></span>
+                  <ChevronDownIcon size={14} />
                 </button>
               ) : <span>{selectedTitle}</span>}
               <button type="button" className="dc-icon" title={gt`Search threads`} aria-label={gt`Search threads`} onClick={search}>
@@ -400,12 +400,28 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
                 />
               )}
               <div className="dc-tools">
+                <button type="button" className="dc-tool dc-room" onClick={() => window.dispatchEvent(new Event("discode:team"))}>
+                  <MessagesSquareIcon />{gt`Channel room`}
+                </button>
                 <button type="button" className="dc-tool" onClick={openAgents}>
                   <BotIcon />{gt`Agents`}
                 </button>
                 <button type="button" className="dc-tool" onClick={() => openJobs(target?.environmentId)}>
                   <CalendarClockIcon />{gt`Jobs`}
                 </button>
+                <button type="button" className="dc-tool" onClick={() => window.dispatchEvent(new Event("discode:plans"))}>
+                  <ListChecksIcon />{gt`Workplans`}
+                </button>
+                <button type="button" className="dc-tool" onClick={() => window.dispatchEvent(new Event("discode:history"))}>
+                  <HistoryIcon />{gt`History`}
+                </button>
+                <button type="button" className="dc-tool dc-integrations" onClick={() => window.dispatchEvent(new Event("discode:settings"))}>
+                  <PlugIcon />{gt`Integrations & cleanup`}
+                </button>
+              </div>
+              <details className="dc-utilities">
+                <summary><ChevronDownIcon size={13} />{gt`Developer tools`}</summary>
+                <div className="dc-tools">
                 <button type="button" className="dc-tool" aria-current={path === "/pull-requests"} onClick={() => {
                   closeDrawer();
                   void navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
@@ -436,11 +452,14 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
                 }}>
                   <ArchiveIcon />{gt`Archive`}
                 </button>
-              </div>
+                </div>
+              </details>
               <ChannelList
                 project={project}
                 threads={threads}
                 threadRef={threadRef}
+                routeRef={ref}
+                projectKeys={projectKeys}
                 draftId={ref ? null : draftId}
                 routeReveal={routeReveal}
                 projectLabels={labels}

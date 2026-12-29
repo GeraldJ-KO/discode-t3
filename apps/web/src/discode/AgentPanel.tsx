@@ -95,6 +95,7 @@ export default function AgentPanel({ close, request }: {
     agents.some((a) => a.name.toLowerCase() === name.toLowerCase() && here && !sameThread(a.ref, here));
   return (
     <div className="dc-panel">
+      <button className="dc-subtle" onClick={() => window.dispatchEvent(new CustomEvent("discode:team", { detail: request }))}>Open channel room · address multiple agents</button>
       <p>Give an existing chat a name on this device. Type <code>@name: message</code> in a composer to preview a handoff. Each chat keeps its own model and history.</p>
       {active && here && !active.archivedAt ? (
         <form className="dc-box" onSubmit={(event) => {

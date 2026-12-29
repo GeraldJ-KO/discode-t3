@@ -1,0 +1,59 @@
+/* The same workspace can switch to the native layout without remounting a chat.
+   Scope the palette to chat columns and leave editors, terminals and popovers alone. */
+[data-slot="sidebar"]:has(.dc-sidebar) ~ * [data-chat-column] {
+  --dc-chat-accent: #626de0;
+  --dc-chat-highlight: color-mix(in srgb, var(--dc-chat-accent) 9%, var(--background));
+  --dc-chat-stroke: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --message-surface: color-mix(in srgb, var(--dc-chat-accent) 13%, var(--background));
+  --chat-composer-glass-surface: var(--dc-chat-highlight);
+  background-color: var(--background);
+
+  & > [data-chat-header] {
+    --toolbar-background: color-mix(in srgb, var(--background) 96%, var(--dc-chat-accent));
+    box-shadow: inset 0 -1px var(--dc-chat-stroke);
+  }
+
+  & > [data-chat-header] nav ol > li:last-child {
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+
+  & > [data-chat-header] nav ol > li:last-child::before {
+    content: "#";
+    font-size: 1.1rem;
+    font-weight: 600;
+    color: color-mix(in srgb, var(--foreground) 42%, var(--dc-chat-accent));
+    padding-right: 0.42rem;
+  }
+
+  & [data-user-message-bubble].bg-message {
+    background-color: var(--message-surface);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dc-chat-accent) 16%, transparent);
+  }
+
+  & [data-chat-composer-main-surface] {
+    --primary: #535fd2;
+    --primary-foreground: #fff;
+    --message-action: #535fd2;
+    --message-action-foreground: #fff;
+    --message-action-hover: #4551be;
+    box-shadow: 0 0 0 1px var(--dc-chat-stroke), 0 5px 20px #12162712;
+  }
+
+  & [data-chat-composer-main-surface]:focus-within {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--dc-chat-accent) 62%, transparent),
+      0 5px 20px #12162712;
+  }
+}
+
+html.dark [data-slot="sidebar"]:has(.dc-sidebar) ~ * [data-chat-column] {
+  --background: #2b2d35;
+  --dc-chat-highlight: #383b46;
+  --message-surface: #3c4056;
+  --message-foreground: #f0f1ff;
+  --muted-foreground: #afb3c1;
+  --toolbar-background: #272931;
+
+  & > [data-chat-header] { background-color: #272931; }
+  & [data-chat-composer-main-surface] { background-color: var(--dc-chat-highlight); }
+}

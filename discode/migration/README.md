@@ -21,7 +21,7 @@ Use Python 3.10+ with the standard `sqlite3` module, FTS5 and JSON support. Run 
 python3 discode/migration/convert.py --offline-backup "$HOME/discode-offline" --output "$HOME/t3-converted"
 ```
 
-On Windows in PowerShell use the Python launcher.
+On Windows, double-click **Convert.cmd** with the Python launcher and Tk installed. Select the prepared offline folder, then enter a new directory name in the second dialog. The picker recognizes `hub.sqlite` automatically. Alternatively use PowerShell.
 
 ```powershell
 py -3 discode/migration/convert.py --offline-backup "$HOME\discode-offline" --output "$HOME\t3-converted"
@@ -34,6 +34,14 @@ python3 discode/migration/convert.py --hub --offline-backup "$HOME/hub-offline" 
 ```
 
 A hub has no native execution history. Its archive preserves thread IDs that may refer to other machines. No hub identities, invitations or memberships are activated. A local mirror can contain only part of a shared conversation. Export the authoritative hub and each worker separately.
+
+## Read the archive in Discode
+
+Open **Conversation history** in the Discode frontend. Name the archive and select `manifest.json` and `archive/entities.jsonl` from the same completed conversion. The reader checks totals per channel. New exports include a SHA-256 digest to detect mixed files. Use the desktop app or a secure browser origin for digest verification. The reader supports manifests up to 32 MB and entities files up to 128 MB. For larger exports use the offline HTML.
+
+Search all posts by author, channel, attachment name, text or message ID. Deleted text stays hidden until you choose **Show deleted**. Select a channel to see its working chats. Choose the host containing the converted threads. Server exports require matching thread and project IDs. Hub exports have no local project ID, so verify the selected host and thread title before opening. Only loaded threads on a connected host can open. This mapping changes no native threads or groups.
+
+Imports are stored in this device’s browser profile for the current origin. They include deleted text, attachment names and thread references. Attachment files stay in the offline export. Keep the original backup and archive even after import. To remove an import, select it and choose **Clear**, then confirm. Close any other windows showing the old copy. The cleared archive can be reimported from the files.
 
 ## Check the result
 

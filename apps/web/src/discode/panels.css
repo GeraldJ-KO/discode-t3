@@ -67,3 +67,37 @@ html.dark [data-slot="sidebar-wrapper"]:has(.dc-sidebar) [data-chat-composer-mai
   outline: 1px solid #7784df;
   outline-offset: 1px;
 }
+
+.dc-panel .dc-columns, .dc-panel .dc-room {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.dc-panel .dc-room { grid-template-columns: minmax(0, 1fr) minmax(180px, 28%); }
+.dc-panel .dc-room aside {
+  border-inline-start: 1px solid var(--dc-stroke);
+  padding-inline-start: 12px;
+  gap: 8px;
+}
+.dc-panel input[type=checkbox] { width: 15px; height: 15px; accent-color: var(--dc-action); }
+.dc-panel button { overflow-wrap: anywhere; max-width: 100%; }
+.dc-panel .dc-code, .dc-panel .dc-message {
+  white-space: pre-wrap;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  user-select: text;
+}
+.dc-panel .dc-feed { display: flex; flex-direction: column-reverse; max-height: 44vh; overflow: auto; }
+.dc-panel .dc-feed article { padding: 8px; border-bottom: 1px solid var(--dc-stroke); }
+.dc-panel .dc-feed article:hover { background: var(--dc-row); }
+.dc-panel .dc-feed article .dc-subtle:first-child { color: var(--dc-accent); }
+.dc-panel .dc-feed .dc-message { margin-left: 10px; }
+.dc-panel .dc-room .dc-box { min-width: 0; }
+@media (max-width: 680px) {
+  .dc-panel .dc-room, .dc-panel .dc-columns { grid-template-columns: minmax(0, 1fr); }
+  .dc-panel .dc-room aside { border: 0; padding: 0; }
+}

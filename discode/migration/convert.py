@@ -1,6 +1,7 @@
 """Export an offline Discode backup and stage native history for T3 migrations."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -335,6 +336,12 @@ def convert(backup, output, hub):
         if not hub:
             report["missingNativeMessageAttachmentIds"] = missing_message_files(db, files)
         report["chat"], referenced = archive_chat(db, archive, files, hub)
+        # Bind the two files users select in the desktop archive reader.
+        digest = hashlib.sha256()
+        with (archive / "entities.jsonl").open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        report["entitiesSha256"] = digest.hexdigest()
         if make_home:
             (archive / "attachments").mkdir()
             for name in referenced:
@@ -349,19 +356,49 @@ def convert(backup, output, hub):
     return report
 
 
+def choose_backup():
+    from tkinter import Tk, filedialog, messagebox
+
+    root = Tk()
+    root.withdraw()
+    if not messagebox.askokcancel(
+        "Discode offline conversion",
+        "Use a standalone offline backup folder with just statev2.sqlite or hub.sqlite "
+        "and attachments. Never use a running installation or omit a WAL file. "
+        "The export includes deleted posts. Keep it private.",
+    ):
+        raise SystemExit("Cancelled")
+    backup = filedialog.askdirectory(title="Choose the prepared offline backup", mustexist=True)
+    if not backup:
+        raise SystemExit("Cancelled")
+    output = filedialog.asksaveasfilename(title="Name a NEW output directory", initialfile="discode-export")
+    if not output:
+        raise SystemExit("Cancelled")
+    root.destroy()
+    return Path(backup), Path(output), (Path(backup) / "hub.sqlite").is_file()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--offline-backup", required=True, type=Path,
+    parser.add_argument("--offline-backup", type=Path,
                         help="Dedicated copy with standalone SQLite file and attachments/ only")
-    parser.add_argument("--output", required=True, type=Path, help="New private directory")
+    parser.add_argument("--output", type=Path, help="New private directory")
+    parser.add_argument("--choose", action="store_true", help="Pick a backup and output using Tk dialogs")
     parser.add_argument("--hub", action="store_true", help="Export a separate hub.sqlite archive only")
     args = parser.parse_args()
     os.umask(0o077)
+    if args.choose:
+        if args.offline_backup or args.output or args.hub:
+            parser.error("Use --choose by itself")
+        args.offline_backup, args.output, args.hub = choose_backup()
+    if not args.offline_backup or not args.output:
+        parser.error("Provide --offline-backup and --output, or use --choose")
     try:
         report = convert(args.offline_backup, args.output.absolute(), args.hub)
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
         parser.exit(1, f"Conversion stopped. Do not use partial output. {error}\n")
-    print(f"Archived {report['chat']['messages']} channel messages. Review manifest.json.")
+    print(f"Archived {report['chat']['messages']} channel messages in {args.output}.")
+    print("Review manifest.json. In History, select it and archive/entities.jsonl to view posts.")
     if report.get("activeWork"):
         parser.exit(2, "Archive only. Found unfinished work. No T3 home was created.\n")
     if report["chat"]["missingChatAttachmentIds"] or report.get("missingNativeMessageAttachmentIds"):

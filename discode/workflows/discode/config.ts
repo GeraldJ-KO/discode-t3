@@ -5,6 +5,7 @@ export const baseRef = "origin/main";
 export const github = {
   repository: "", // owner/repo enables GitHub
   reviewer: "", // optional GitHub login to restrict intake to direct review requests
+  publish: false, // enable interactive publication approvals
   pollMinutes: 0,
   webhook: false,
 };
@@ -12,6 +13,11 @@ export const github = {
 export const wrike = {
   enabled: false,
   host: "www.wrike.com",
+  publish: false, // enable interactive publication approvals
   pollMinutes: 0,
   webhook: false,
 };
+
+// Manual installations keep the original command names. The managed installer
+// supplies a distinct suffix for each project on a shared server.
+export const workflowName = (name: string) => name;
