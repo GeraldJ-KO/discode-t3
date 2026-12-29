@@ -5,7 +5,15 @@ import githubSource from "../../../../discode/workflows/discode-github.ts?raw";
 import wrikeSource from "../../../../discode/workflows/discode-wrike.ts?raw";
 import planSource from "../../../../discode/workflows/discode-workplan.ts?raw";
 
+const Routing = Schema.Struct({
+  match: Schema.String, roomId: Schema.String, rules: Schema.String, approveStart: Schema.Boolean,
+  assignees: Schema.Array(Schema.Struct({
+    name: Schema.String, instanceId: Schema.String, model: Schema.String, focus: Schema.String,
+  })).check(Schema.isMaxLength(6)),
+});
+export type ChannelRoute = typeof Routing.Type;
 const trigger = {
+  routes: Schema.optional(Schema.Array(Routing)),
   webhook: Schema.Boolean, publish: Schema.Boolean, pollMinutes: Schema.Int,
 };
 const Config = Schema.Struct({
@@ -17,8 +25,8 @@ const Config = Schema.Struct({
 export type IntegrationConfig = typeof Config.Type;
 export const defaults: IntegrationConfig = {
   project: "", baseRef: "origin/main",
-  github: { repository: "", reviewer: "", webhook: false, publish: false, pollMinutes: 0 },
-  wrike: { enabled: false, host: "www.wrike.com", webhook: false, publish: false, pollMinutes: 0 },
+  github: { routes: [], repository: "", reviewer: "", webhook: false, publish: false, pollMinutes: 0 },
+  wrike: { routes: [], enabled: false, host: "www.wrike.com", webhook: false, publish: false, pollMinutes: 0 },
 };
 export const projectSuffix = (id: string) =>
   "--" + Array.from(new TextEncoder().encode(id), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -46,7 +54,11 @@ export function assemble(config: IntegrationConfig, suffix: string) {
     if (/^import /m.test(code)) throw new Error("Unrecognized workflow import.");
     return index < 2 ? code : "\n;(() => {\n" + code + "\n})();";
   });
-  const literal = JSON.stringify(config).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  // Keep the generated file byte-identical after a round trip through Schema.
+  const literal = JSON.stringify(config, (_, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+      : value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   return [marker + literal, ...imports,
     "const workflowName = (name: string) => name + " + JSON.stringify(suffix) + ";", "const { project, baseRef, github, wrike } = " + literal + ";", ...body].join("\n");
 }

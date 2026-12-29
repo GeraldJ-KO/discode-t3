@@ -1,250 +1,284 @@
-import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { threadRuntimeIsActive, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { type EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as Atom from "effect/reactivity/Atom";
-import * as DateTime from "effect/DateTime";
-import { useMemo, useRef, useState } from "react";
+import { threadRuntimeIsActive, type EnvironmentProject, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ArrowLeftIcon, HashIcon, RefreshCwIcon, UsersIcon, XIcon } from "lucide-react";
+import { useEffect, useEffectEvent, useState } from "react";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { SidebarTrigger } from "../components/ui/sidebar";
+import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
+import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
-import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
-import { newMessageId } from "../lib/utils";
-import { readThreadShell, useProjects, useQuietThreadShells } from "../state/entities";
+import { randomUUID } from "../lib/utils";
+import { useProjects, useQuietThreadShells, readEnvironmentThreadGroupsEnabled } from "../state/entities";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
-import { environmentThreadDetails, startComposerTurn } from "../state/threads";
-import { useOrchestrationCommand } from "../state/use-orchestration-command";
+import { useEnvironmentQuery } from "../state/query";
+import { serverEnvironment } from "../state/server";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { aliasPattern, useAgents, type AddressRequest } from "./agentAddress";
-import { useRoomBook, type AgentMember } from "./roomState";
+import { aliasPattern, useAgents } from "./agentAddress";
+import Conversation from "./Conversation";
+import { closeChannel, openChannel, type ChannelTarget } from "./directory";
+import { folderPath } from "./navigation/folders";
+import { useRoomBook, type RoomData } from "./roomState";
+import Settlement from "./Settlement";
+import { TerminalTarget } from "./TerminalTarget";
+import { projectSuffix } from "./workflowBundle";
 import Workplans from "./Workplans";
 
-interface PanelProps {
-  close: () => void;
-  plans: boolean;
-  request: AddressRequest | undefined;
-}
+const nativeKey = (t: EnvironmentThreadShell) => t.group ? "group-" + t.group.id : "chat-" + t.id;
 
-export default function TeamPanel(props: PanelProps) {
-  const { shownTarget } = useShownThreadRouteTarget();
+export default function TeamPanel({ target }: { target: ChannelTarget }) {
+  const { environmentId: id, projectId } = target.ref;
   const { environments } = useEnvironments();
-  const connected = useConnectedEnvironmentIds();
+  const connected = useConnectedEnvironmentIds().includes(id);
   const { openScratchProject } = useScratchProject();
   const [opening, setOpening] = useState(false);
-  const threads = useQuietThreadShells();
   const projects = useProjects();
-  const current = shownTarget?.kind === "server" ? shownTarget.threadRef : null;
-  const active = current && threads.find(t => t.id === current.threadId && t.environmentId === current.environmentId);
-  const [chosen, choose] = useState("");
-  const eligible = threads.filter(t => !t.archivedAt && !t.workflowRun && !t.handoff);
-  const anchor = chosen ? eligible.find(t => JSON.stringify([t.environmentId, t.id]) === chosen)
-    : active && eligible.includes(active) ? active : undefined;
-  const id = anchor?.environmentId;
-  const scratch = id && projects.find(p => p.environmentId === id && p.isScratch);
-  const project = projects.find(p => p.environmentId === id && p.id === anchor?.projectId);
-  const label = (host: EnvironmentId) => environments.find(e => e.environmentId === host)?.label ?? host;
-  const roomId = anchor && (anchor.group ? "group-" + anchor.group.id : "chat-" + anchor.id);
-  const seen = new Set<string>();
-  const options = eligible.filter(item => {
-    if (!item.group || item === anchor) return true;
-    const key = JSON.stringify([item.environmentId, item.projectId, item.group.id]);
-    if (seen.has(key) || (item.group.id === anchor?.group?.id && item.environmentId === id &&
-        item.projectId === anchor?.projectId)) return false;
-    seen.add(key);
-    return true;
-  });
-  return <div className="dc-panel">
-    <label>Channel · choose a folder or a standalone chat
-      <select value={anchor ? JSON.stringify([id, anchor.id]) : ""} onChange={e => choose(e.target.value)}>
-        <option value="" disabled>Choose a saved conversation</option>
-        {options.map(t => {
-          const key = JSON.stringify([t.environmentId, t.id]);
-          return <option key={key} value={key}>{label(t.environmentId)} / {projects.find(p => p.id === t.projectId &&
-            p.environmentId === t.environmentId)?.title} / {t.group?.name ?? t.title}</option>;
-        })}
-      </select>
-    </label>
-    {anchor && id && project && roomId && (connected.includes(id)
-      ? scratch ? <Room key={JSON.stringify([id, project.id, roomId])} {...props} id={id} projectId={project.id}
-          cwd={scratch.workspaceRoot} root={project.workspaceRoot} roomId={roomId} anchor={anchor}
-          threads={eligible.filter(t => t.environmentId === id && t.projectId === project.id)}/>
-        : <div className="dc-box">
-          <p>Keep room membership and workplans on {label(id)} in the T3 “No project” folder, outside your source repository. Other clients with workspace access can read them. Conversations stay in their native threads.</p>
-          <button className="dc-primary" disabled={opening} onClick={async () => {
-            setOpening(true);
-            try { await openScratchProject(id); } finally { setOpening(false); }
-          }}>Enable shared rooms on {label(id)}</button>
-        </div>
-      : <p>Reconnect to {label(id)} to open its rooms.</p>)}
-    {!options.length && <p>Save a conversation first to create a channel room.</p>}
-  </div>;
+  const scratch = projects.find(p => p.environmentId === id && p.isScratch);
+  const project = projects.find(p => p.environmentId === id && p.id === projectId);
+  const label = environments.find(e => e.environmentId === id)?.label ?? id;
+  return <section className="dc-panel dc-workspace" aria-label="Channel workspace">
+    <header className="dc-line dc-strip">
+      <SidebarTrigger/>
+      {target.roomId && <button aria-label="Channel directory" onClick={() => openChannel(target.ref, undefined, "directory")}><ArrowLeftIcon size={16}/></button>}
+      <strong className="dc-fill">{project?.title} · {label}</strong>
+      <button className="dc-subtle" onClick={() => openChannel(target.ref, undefined, "create")}>+ Channel</button>
+      <button title="Return to T3 chat" aria-label="Return to T3 chat" onClick={closeChannel}><XIcon size={19}/></button>
+    </header>
+    {!connected ? <p className="dc-pad">Reconnect to {label} to access these channels.</p>
+      : !project ? <p className="dc-pad">Project unavailable on {label}.</p>
+      : scratch ? <Room target={target} project={project} cwd={scratch.workspaceRoot}/>
+      : <div className="dc-pad dc-panel">
+        <p>Keep channels, notes and workplans on {label} in T3’s “No project” folder, outside your repository. Clients with access to that workspace can read them. Each working chat keeps its native transcript.</p>
+        <button className="dc-primary" disabled={opening} onClick={async () => {
+          setOpening(true);
+          try { await openScratchProject(id); } finally { setOpening(false); }
+        }}>Enable shared channels on {label}</button>
+      </div>}
+  </section>;
 }
 
-interface RoomProps extends PanelProps {
-  id: EnvironmentId; projectId: ProjectId; cwd: string; root: string; roomId: string;
-  threads: readonly EnvironmentThreadShell[]; anchor: EnvironmentThreadShell;
-}
-
-function Room({ id, projectId, cwd, root, roomId, anchor, threads, request, close, plans }: RoomProps) {
+function Room({ target, project, cwd }: { target: ChannelTarget; project: EnvironmentProject; cwd: string }) {
+  const { ref, roomId = "", request } = target;
+  const { environmentId: id, projectId } = ref;
   const book = useRoomBook(id, projectId, cwd, roomId);
-  const { room, pending, save } = book;
+  const { pending } = book;
+  const threads = useQuietThreadShells().filter(t => t.environmentId === id && t.projectId === projectId);
+  const usable = threads.filter(t => !t.archivedAt && !t.workflowRun && !t.handoff);
+  const anchor = usable.find(t => nativeKey(t) === roomId || "chat-" + t.id === roomId);
+  const room = book.room;
+  const title = room.name || target.name || anchor?.group?.name || anchor?.title || roomId;
+  const save = (next: RoomData) => book.save({ ...next, name: next.name || title });
+  const [path, setPath] = useState(target.name ?? "");
+  const [renaming, rename] = useState<string>();
+  const valid = folderPath(path);
+  const duplicate = (name: string) => Object.entries(book.book.rooms).some(([key, value]) =>
+    key !== roomId && value.name?.toLowerCase() === name.toLowerCase());
+  const [currentTab, setTab] = useState({ target, view: target.view });
+  const view = currentTab.target === target ? currentTab.view : target.view;
+  const setView = (value: ChannelTarget["view"]) => setTab({ target, view: value });
+  const [rail, setRail] = useState(() => window.innerWidth > 940);
   const [aliases] = useAgents();
-  const [memberId, pick] = useState<ThreadId>(anchor.id);
+  const [memberBaseline, rememberMember] = useState<string>();
+  const [memberId, pick] = useState<string>(anchor?.id ?? "");
   const localName = (threadId: ThreadId) =>
     aliases.find(a => a.ref.environmentId === id && a.ref.threadId === threadId)?.name ?? "";
-  const [name, setName] = useState(() => localName(anchor.id));
-  const [board, setBoard] = useState(plans);
-  const navigate = useNavigate();
+  const [name, setName] = useState(anchor ? localName(anchor.id) : "");
   const [targets, setTargets] = useState<readonly ThreadId[] | null>(null);
   const alias = name.trim().replace(/^@/, "");
   const members = room.members;
   const named = members.find(a => a.threadId === memberId);
-  const usable = threads.filter(t => !t.archivedAt);
+  const memberChanged = memberBaseline !== undefined && memberBaseline !== JSON.stringify(named ?? null);
+  const candidate = usable.find(t => t.id === memberId);
   const available = members.filter(a => usable.some(t => t.id === a.threadId));
   const selected = available.filter(a => targets ? targets.includes(a.threadId)
-    : request ? request.name.split(",").some(n => n.toLowerCase() === a.name.toLowerCase()) : a.threadId === anchor.id);
+    : request ? request.name.split(",").some(n => n.toLowerCase() === a.name.toLowerCase()) : a.threadId === anchor?.id);
+  const navigate = useNavigate();
+  const { handleNewThread } = useHandleNewThread();
   const open = async (threadId: ThreadId) => {
+    closeChannel();
     await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(scopeThreadRef(id, threadId)) });
-    close();
   };
+  const show = (panel: "settings" | "jobs", cleanup = false) =>
+    window.dispatchEvent(new CustomEvent("discode:" + panel, { detail: { ...ref, roomId, cleanup } }));
+  const enabled = useWorkflowEnvironmentIds().includes(id);
+  const query = useEnvironmentQuery(enabled && roomId ? serverEnvironment.workflowsLive({ environmentId: id, input: {} }) : null);
+  const known = new Set(room.items.flatMap(item => [...(item.previousRuns ?? []), ...(item.runId ? [item.runId] : [])]));
+  const runs = query.data?.runs.filter(r => r.workflow.endsWith(projectSuffix(projectId)) &&
+    (r.tags?.includes("room-" + roomId) || known.has(r.runId))) ?? [];
+  const group = roomId.startsWith("group-") && readEnvironmentThreadGroupsEnabled(id) && folderPath(title)
+    ? anchor?.group ?? { id: roomId.slice(6), name: title } : undefined;
+  const [notice, notify] = useState("");
+  const createChat = async () => {
+    try {
+      if (!book.book.rooms[roomId] && !await save(room)) return;
+      const options = { environmentSelection: "manual", ...(group ? { group } : {}) } as const;
+      const draft = await handleNewThread(ref, options);
+      if (draft) {
+        const drafts = useComposerDraftStore.getState();
+        const session = drafts.getDraftSession(draft.draftId);
+        if (session?.environmentId === id && session.projectId === projectId && session.environmentSelection !== "manual") {
+          drafts.setDraftThreadContext(draft.draftId, { environmentSelection: "manual" });
+        }
+        closeChannel();
+      }
+      else notify("Could not open a draft for this project.");
+    } catch { notify("Check your connection and project before starting a chat."); }
+  };
+  const options = new Map<string, string>();
+  for (const chat of usable) {
+    if (!book.book.rooms[nativeKey(chat)]) options.set(nativeKey(chat), chat.group?.name ?? chat.title);
+  }
+  const refresh = book.refresh;
+  const poll = useEffectEvent(() => { if (!pending && !document.hidden && !book.error) refresh(); });
+  useEffect(() => {
+    if (!roomId) return;
+    const timer = window.setInterval(poll, 30_000);
+    return () => window.clearInterval(timer);
+  }, [roomId]);
+  const alert = (book.problem || book.error || notice) && <div className="dc-line dc-pad">
+    <span role="alert">{book.problem || book.error || notice}</span>
+    <button className="dc-subtle" onClick={() => { notify(""); refresh(); }}>Reload</button>
+  </div>;
+  if (!book.ready) return alert || <p className="dc-pad">Loading channels…</p>;
+  const destination = view === "plans" || view === "settle" ? view : "conversation";
+  if (!roomId) return <div className="dc-panel dc-pad dc-scroll">
+    {alert}
+    {view === "settle" && <strong>Choose a channel or native folder to settle its chats.</strong>}
+    {view === "plans" && <strong>Choose a channel or native folder to open its workplans.</strong>}
+    <form className="dc-box" onSubmit={async e => {
+      e.preventDefault();
+      if (!valid || duplicate(valid) || pending) return;
+      const key = "group-" + randomUUID();
+      if (await book.save({ name: valid, members: [], items: [] }, key)) openChannel(ref, key, destination, valid, request);
+    }}>
+      <strong>Create a channel</strong>
+      <label>Channel path · use “ / ” for a subchannel
+        <input value={path} placeholder="Engineering / Releases" onChange={e => setPath(e.target.value)}/>
+      </label>
+      {valid && duplicate(valid) && <small>That channel already exists.</small>}
+      <button className="dc-primary" disabled={!valid || duplicate(valid) || pending}>Create channel</button>
+    </form>
+    {[false, true].map(archived => <section className="dc-panel" key={String(archived)}>
+      <strong>{archived ? "Archived channels" : "Shared channels"}</strong>
+      {Object.entries(book.book.rooms).filter(([, r]) => !!r.archived === archived).map(([key, r]) =>
+        <div className="dc-line" key={key}>
+          <button className="dc-row" onClick={() => openChannel(ref, key, destination, r.name, request)}>
+            <HashIcon size={15}/>{r.name || options.get(key) || key} · {r.members.length} agents · {r.items.length} items
+          </button>
+          <button className="dc-subtle" disabled={pending} onClick={() => void book.save({ ...r, archived: !archived }, key)}>
+            {archived ? "Restore" : "Archive"}
+          </button>
+        </div>)}
+    </section>)}
+    <details><summary>Start from a native folder or chat · {options.size}</summary>
+      {[...options].map(([key, text]) => <button key={key} className="dc-row"
+        onClick={() => openChannel(ref, key, destination, text, request)}>{text}</button>)}
+    </details>
+  </div>;
   return <>
-    <div className="dc-line dc-wrap">
-      <button className="dc-subtle" aria-pressed={!board} onClick={() => setBoard(false)}>Conversation</button>
-      <button className="dc-subtle" aria-pressed={board} onClick={() => setBoard(true)}>Workplans · {room.items.length}</button>
-      <button className="dc-subtle" disabled={pending} onClick={book.refresh}>Refresh from host</button>
-      <small>{pending ? "Syncing…" : "Shared on this machine"}</small>
+    <div className="dc-line dc-wrap dc-strip">
+      <HashIcon size={18}/><strong className="dc-fill">{title}</strong>
+      {(["conversation", "plans", "settle"] as const).map(tab => <button className="dc-subtle" key={tab}
+        aria-pressed={view === tab} onClick={() => setView(tab)}>
+        {tab === "plans" ? "Workplans · " + room.items.length : tab === "settle" ? "Settle" : "Conversation"}
+      </button>)}
+      <button aria-label="Refresh channel" title="Refresh channel" disabled={pending} onClick={refresh}><RefreshCwIcon size={15}/></button>
+      <button aria-label="Toggle members" title="Toggle members" aria-pressed={rail} onClick={() => setRail(!rail)}><UsersIcon size={18}/></button>
     </div>
-    {(book.problem || book.error) && <p role="alert">{book.problem || book.error}</p>}
-    {book.ready && <div className="dc-room">
-      <div className="dc-panel">
-        {board ? <Workplans projectId={projectId} id={id} root={root} room={room} save={save} threads={threads} close={close} pending={pending}/>
-          : <Conversation id={id} projectId={projectId} members={available} targets={selected} open={open} request={request}/>}
+    {alert}
+    {room.archived && <div className="dc-line dc-pad">Archived · active jobs continue.
+      <button className="dc-primary" disabled={pending} onClick={() => void save({ ...room, archived: false })}>Restore channel</button>
+    </div>}
+    <div className="dc-room-body">
+      <div className="dc-discussion" hidden={view !== "conversation"}>
+        <Conversation id={id} projectId={projectId} members={available} targets={selected} open={open} request={request}
+          cwd={cwd} roomId={roomId} room={room} save={save} pending={pending}/>
       </div>
-      <aside className="dc-panel">
+      <div className="dc-pad dc-panel dc-scroll dc-main" hidden={view !== "plans"}>
+        <TerminalTarget id={id} projectId={projectId}/>
+        <Workplans projectId={projectId} id={id} root={project.workspaceRoot} roomId={roomId} cwd={cwd}
+          room={room} save={save} threads={usable} close={closeChannel} pending={pending || !!room.archived}/>
+      </div>
+      {view === "settle" && <div className="dc-pad dc-panel dc-scroll dc-main">
+        <Settlement project={project} roomId={roomId} room={room} save={save} threads={threads}
+          runs={runs} pending={pending || !!room.archived} configure={() => show("settings", true)} open={open}/>
+      </div>}
+      {rail && <aside className="dc-panel dc-roster dc-scroll">
         <strong>Agents · {members.length}/6</strong>
         {members.map(a => {
           const thread = usable.find(t => t.id === a.threadId);
           const checked = selected.includes(a);
-          return <div className="dc-box" key={a.threadId}>
-            <label className="dc-line"><input type="checkbox" checked={checked} disabled={board || !thread}
+          return <div key={a.threadId} className="dc-member">
+            <label className="dc-line"><input type="checkbox" checked={checked} disabled={!thread || !!room.archived}
               onChange={() => setTargets([...selected.filter(item => item !== a), ...(checked ? [] : [a])].map(item => item.threadId))}/>
-              <strong>@{a.name}</strong></label>
-            <small>{thread ? thread.modelSelection.model + (threadRuntimeIsActive(thread.runtime) ? " · Working" : " · Idle") : "Unavailable"}</small>
-            <button className="dc-subtle" disabled={!thread} onClick={() => void open(a.threadId)}>{thread?.title ?? "Archived"}</button>
+              <span className="dc-avatar">{a.name[0]?.toUpperCase()}</span><strong>@{a.name}</strong></label>
+            <small>{thread ? thread.modelSelection.model + (thread.hasPendingApprovals || thread.hasPendingUserInput ? " · Needs input"
+              : threadRuntimeIsActive(thread.runtime) ? " · Working" : " · Idle") : "Unavailable"}</small>
+            <button className="dc-row" disabled={!thread} onClick={() => void open(a.threadId)}>{thread?.title ?? "Archived"}</button>
             <div className="dc-line">
-              <button className="dc-subtle" onClick={() => { pick(a.threadId); setName(a.name); }}>Rename</button>
-              <button className="dc-subtle" disabled={pending} onClick={() => void save({ ...room, members: members.filter(m => m !== a) })}>Remove</button>
+              <button className="dc-subtle" onClick={() => { rememberMember(JSON.stringify(a)); pick(a.threadId); setName(a.name); }}>Rename</button>
+              <button className="dc-subtle" disabled={pending || !!room.archived} onClick={() => void save({ ...room,
+                past: [...(room.past ?? []).filter(m => m.threadId !== a.threadId), a],
+                members: members.filter(m => m !== a) })}>Remove</button>
             </div>
           </div>;
         })}
-        <form className="dc-box" onSubmit={async e => {
+        <form className="dc-panel" onSubmit={async e => {
           e.preventDefault();
-          if (await save({ ...room, members: [...members.filter(m => m.threadId !== memberId), { name: alias, threadId: memberId }] })) {
-            setName("");
-            setTargets([...new Set([...selected.map(a => a.threadId), memberId])]);
+          if (!candidate || room.archived || memberChanged) return;
+          if (await save({ ...room, members: [...members.filter(m => m.threadId !== memberId), { name: alias, threadId: candidate.id }],
+            past: (room.past ?? []).filter(m => m.threadId !== memberId) })) {
+            setName(""); pick(""); rememberMember(undefined);
+            setTargets([...new Set([...selected.map(a => a.threadId), candidate.id])]);
           }
         }}>
           <label>Working chat
             <select value={memberId} onChange={e => {
               const thread = usable.find(t => t.id === e.target.value);
-              if (thread) { pick(thread.id); setName(members.find(m => m.threadId === thread.id)?.name ?? localName(thread.id)); }
+              rememberMember(JSON.stringify(members.find(m => m.threadId === thread?.id) ?? null));
+              pick(thread?.id ?? "");
+              setName(thread ? members.find(m => m.threadId === thread.id)?.name ?? localName(thread.id) : "");
             }}>
-              {usable.map(t => <option key={t.id} value={t.id}>{t.title} · {t.modelSelection.model}</option>)}
+              <option value="">Choose a chat</option>
+              {usable.map(t => <option key={t.id} value={t.id}>{t.title} · {t.modelSelection.model} · {t.id.slice(-6)}</option>)}
             </select>
           </label>
-          <input placeholder="Agent name" aria-label="Agent name" maxLength={32} value={name} onChange={e => setName(e.target.value)}/>
-          <button className="dc-primary" disabled={pending || (!named && members.length >= 6) ||
-            !usable.some(t => t.id === memberId) || !aliasPattern.test(alias) ||
-            members.some(m => m.threadId !== memberId && m.name.toLowerCase() === alias.toLowerCase())}>
+          {memberChanged && <p role="alert">Another client changed this agent. Select the chat again to reload it.</p>}
+          <input onFocus={() => { if (memberBaseline === undefined) rememberMember(JSON.stringify(named ?? null)); }} placeholder="Agent name" aria-label="Agent name" maxLength={32} value={name} onChange={e => setName(e.target.value)}/>
+          <button className="dc-primary" disabled={pending || !!room.archived || (!named && members.length >= 6) ||
+            memberChanged || !candidate || !aliasPattern.test(alias) || members.some(m => m.threadId !== memberId && m.name.toLowerCase() === alias.toLowerCase())}>
             {named ? "Save name" : "Add agent"}</button>
+          <button type="button" className="dc-subtle" disabled={pending || !!room.archived} onClick={() => void createChat()}>New working chat</button>
+          <small>Save the first message, then choose that chat here. Each agent keeps its own T3 history.</small>
         </form>
-        <small>Use a separate working chat per agent. Removing an agent keeps its history.</small>
-      </aside>
-    </div>}
+        {!!room.past?.length && <details><summary>Previous agents</summary>
+          {room.past.map(m => <button key={m.threadId} className="dc-row" onClick={() => void open(m.threadId)}>@{m.name}</button>)}
+        </details>}
+        <strong>Channel activity</strong>
+        {room.items.filter(i => !["done", "cancelled"].includes(i.stage)).map(item =>
+          <button key={item.id} className="dc-row" onClick={() => setView("plans")}>{item.title} · {item.stage}</button>)}
+        {runs.slice(0, 8).map(r => <button key={r.runId} className="dc-row" onClick={() => {
+          closeChannel(); void navigate({ to: "/workflows", search: { env: id, run: r.runId } });
+        }}>{r.title} · {r.status}</button>)}
+        <button className="dc-subtle" onClick={() => show("jobs")}>Jobs & approvals</button>
+        <button className="dc-subtle" onClick={() => show("settings")}>Integrations</button>
+        <button className="dc-subtle" onClick={() => show("settings", true)}>Worktree cleanup</button>
+        {!book.book.rooms[roomId] && <button className="dc-primary" disabled={pending} onClick={() => void save(room)}>Save channel</button>}
+        {!room.archived && <details>
+          <summary>Channel settings</summary>
+          <label>Shared channel path
+            <input value={path} onFocus={() => { if (renaming === undefined) { rename(title); setPath(title); } }}
+              onChange={e => setPath(e.target.value)}/>
+          </label>
+          {renaming !== undefined && renaming !== title && <p role="alert">The channel name changed. Reload before renaming.</p>}
+          <button className="dc-subtle" disabled={pending || !valid || duplicate(valid) || renaming !== title || valid === title}
+            onClick={async () => { if (valid && await save({ ...room, name: valid })) rename(undefined); }}>Rename or move</button>
+          <small>Native folders retain their names. Archiving hides only this channel. Jobs and working chats stay active.</small>
+          <button className="dc-subtle" disabled={pending} onClick={() => void save({ ...room, archived: true })}>Archive channel</button>
+        </details>}
+      </aside>}
+    </div>
   </>;
 }
 
-function Conversation({ id, projectId, members, targets, open, request }: {
-  id: EnvironmentId; projectId: ProjectId; members: readonly AgentMember[]; targets: readonly AgentMember[];
-  open: (id: ThreadId) => Promise<void>; request: AddressRequest | undefined;
-}) {
-  const [text, setText] = useState(request ? request.name.split(",").map(n => "@" + n).join(" ") + ": " + request.text : "");
-  const [quote, setQuote] = useState("");
-  const [share, setShare] = useState(false);
-  const [status, setStatus] = useState("");
-  const [busy, setBusy] = useState(false);
-  const lock = useRef(false);
-  const send = useOrchestrationCommand(startComposerTurn, { reportFailure: false });
-  const rosterKey = JSON.stringify(members);
-  const feed = useMemo(() => Atom.make(get => (JSON.parse(rosterKey) as AgentMember[]).flatMap(agent => {
-    const thread = get(environmentThreadDetails.threadAtom(scopeThreadRef(id, agent.threadId)));
-    return (thread?.projection.messages ?? []).filter(m => m.role !== "system" && !m.workflowScript)
-      .slice(-30).map(m => ({ agent, m, at: DateTime.toEpochMillis(m.createdAt) }));
-  }).sort((a, b) => a.at - b.at).slice(-60)), [id, rosterKey]);
-  const messages = useAtomValue(feed);
-  const mentions = [...text.matchAll(/(?:^|\s)@([a-z][a-z0-9_-]{0,31})(?=[\s,:]|$)/gi)].map(m => m[1]!.toLowerCase());
-  const recipients = mentions.length ? members.filter(m => mentions.includes(m.name.toLowerCase())) : targets;
-  const missing = mentions
-    .filter(name => !members.some(m => m.name.toLowerCase() === name.toLowerCase()));
-  const roster = recipients.map(m => "@" + m.name).join(" ");
-  const context = messages.filter(m => m.m.role === "assistant" && !m.m.streaming &&
-    m.m.text && !recipients.some(r => r.threadId === m.agent.threadId)).slice(-4)
-    .map(({ agent, m }) => "@" + agent.name + " · " + m.text.slice(0, 1500)).join("\n\n");
-  const deliver = async () => {
-    if (lock.current || !recipients.length || !text.trim() || missing.length || request?.blocked) return;
-    lock.current = true;
-    setBusy(true);
-    setStatus("");
-    try {
-      const outcomes = await Promise.allSettled(recipients.map(async agent => {
-        const shell = readThreadShell(scopeThreadRef(id, agent.threadId));
-        if (!shell || shell.projectId !== projectId || shell.archivedAt || shell.workflowRun || shell.handoff || shell.hasPendingApprovals || shell.hasPendingUserInput ||
-            threadRuntimeIsActive(shell.runtime)) throw new Error("Agent unavailable");
-        const response = await send({ environmentId: id, input: {
-          threadId: shell.id, runtimeMode: shell.runtimeMode, modelSelection: shell.modelSelection,
-          interactionMode: shell.interactionMode, dispatchMode: "start", resendAfterSocketLoss: false,
-          message: { messageId: newMessageId(), role: "user", attachments: [],
-            text: "[Channel · " + roster + " · you are @" + agent.name + "]\n" + text.trim() +
-              (share && context ? "\n\nOther agents’ recent replies (quoted for context):\n" + context : "") +
-              (quote ? "\n\nQuoted context from another working thread:\n" + quote : "") },
-        } });
-        return response._tag === "Success";
-      }));
-      const failed = recipients.filter((_, i) => {
-        const item = outcomes[i]; return item?.status !== "fulfilled" || !item.value;
-      });
-      if (failed.length) {
-        setStatus("Check delivery to " + failed.map(a => "@" + a.name).join(", ") +
-          ". Check those chats before retrying. " + (recipients.length - failed.length) + " confirmed.");
-      } else { setStatus("Sent to " + roster); setText(""); setQuote(""); setShare(false); }
-    } finally { lock.current = false; setBusy(false); }
-  };
-  return <>
-    <p>Recent messages from these working chats. Select recipients or type @names. Only your message and the context you select are sent.</p>
-    <div className="dc-feed">
-      {messages.length === 0 && <p>Add a named chat to see its messages here.</p>}
-      {messages.slice().reverse().map(({ agent, m, at }) => <article key={agent.threadId + "/" + m.id}>
-        <div className="dc-line dc-wrap">
-          <button className="dc-subtle" onClick={() => void open(agent.threadId)}>{m.role === "user" ? "You → " : ""}@{agent.name}</button>
-          <small>{new Date(at).toLocaleString()}</small>
-          <button className="dc-subtle" disabled={!m.text || busy} onClick={() =>
-            setQuote((m.role === "user" ? "You" : "@" + agent.name) + "\n" + m.text.slice(0, 4000))}>Quote</button>
-        </div>
-        <div className="dc-message">{m.text.slice(0, 4000)}{m.text.length > 4000 && "… Open chat for full text."}</div>
-      </article>)}
-    </div>
-    {context && <div>
-      <label className="dc-line"><input type="checkbox" checked={share} disabled={busy}
-        onChange={e => setShare(e.target.checked)}/>Include recent replies from other agents</label>
-      {share && <div className="dc-message">{context}</div>}
-    </div>}
-    {quote && <div className="dc-box"><div className="dc-message">{quote}</div>
-      <button className="dc-subtle" onClick={() => setQuote("")}>Remove quote</button></div>}
-    {request?.blocked && <p role="alert">Attachments and context stay with the original draft. Open the room separately to send text.</p>}
-    <textarea aria-label="Channel message" rows={4} maxLength={16000} value={text} disabled={busy}
-      placeholder="@Astra @Reviewer please review…" onChange={e => setText(e.target.value)}/>
-    {missing.length > 0 && <p role="alert">Unknown agent · {missing.join(", ")}</p>}
-    <button className="dc-primary" disabled={busy || !roster || !text.trim() || !!missing.length || request?.blocked}
-      onClick={() => void deliver()}>{busy ? "Sending…" : roster ? "Send to " + roster : "Choose recipients"}</button>
-    {status && <p role="status">{status}</p>}
-  </>;
-}

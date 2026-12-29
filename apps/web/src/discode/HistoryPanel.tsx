@@ -5,6 +5,8 @@ import { useSidebarMobile } from "../components/ui/sidebar";
 import { useQuietThreadShells } from "../state/entities";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { closeChannel } from "./directory";
+import ContinueChannel from "./legacy/ContinueChannel";
 import {
   forgetArchive, listArchives, mapArchive, parseArchive, readArchive, saveArchive,
   type Archive, type ArchiveInfo,
@@ -58,11 +60,15 @@ function Reader({ info, archive, remap, close }: {
           setPage(0);
         }}>{deleted ? "Hide" : "Show"} deleted ({archive.chat.deletedMessages})</button>
       </div>
+      {!selected && <small>Select one channel to continue it in a project.</small>}
       <input type="search" value={query} aria-label="Search legacy posts"
         placeholder="Find a post, author, channel or attachment…" onChange={(e) => {
           setQuery(e.target.value);
           setPage(0);
         }} />
+      {selected && (
+        <ContinueChannel key={selected.channelId} channel={selected} archive={archive} info={info} close={close} />
+      )}
       {selected && selected.threads.length > 0 && (
         <details className="dc-box" open>
           <summary>Working chats</summary>
@@ -85,6 +91,7 @@ function Reader({ info, archive, remap, close }: {
                   onClick={async () => {
                     if (!thread || !available) return;
                     try {
+                      closeChannel();
                       await navigate({
                         to: "/$environmentId/$threadId",
                         params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),

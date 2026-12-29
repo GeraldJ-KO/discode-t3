@@ -1,3 +1,4 @@
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as Schema from "effect/Schema";
 import { randomUUID } from "../../lib/utils";
 
@@ -17,11 +18,13 @@ const Manifest = Schema.Struct({
         threadId: Schema.NonEmptyString,
         projectId: Schema.NullOr(Schema.String),
         title: Schema.NullOr(Schema.String),
+        agentId: Schema.optional(Schema.NullOr(Schema.String)),
+        agentName: Schema.optional(Schema.NullOr(Schema.String)),
       })),
     })),
   }),
 });
-const Message = Schema.Struct({
+export const Message = Schema.Struct({
   id: Schema.NonEmptyString,
   channelId: Schema.NonEmptyString,
   content: Schema.String,
@@ -38,7 +41,8 @@ const Message = Schema.Struct({
 });
 const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(Manifest));
 const decodeMessage = Schema.decodeUnknownSync(Message);
-type Post = typeof Message.Type;
+export type Post = typeof Message.Type;
+export type ArchiveChannel = typeof Manifest.Type["chat"]["channels"][number];
 export type Archive = { chat: typeof Manifest.Type["chat"]; posts: Post[] };
 export type ArchiveInfo = {
   id: string;
@@ -53,23 +57,35 @@ export async function parseArchive(manifest: File, entities: File, label: string
     throw new Error("The viewer accepts a manifest up to 32 MB and entities up to 128 MB. Use index.html for larger archives.");
   }
   const { chat, source, entitiesSha256 } = decodeManifest(await manifest.text());
+  // The converter emits UTF-8 JSONL. Decode strictly and keep a BOM, if present,
+  // so the digest always covers the same bytes on desktop and remote origins.
+  const bytes = await entities.arrayBuffer();
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   if (entitiesSha256) {
-    if (!crypto.subtle) throw new Error("Open the desktop app or a secure browser origin to verify this archive.");
-    const hash = await crypto.subtle.digest("SHA-256", await entities.arrayBuffer());
-    const hex = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
-    if (hex !== entitiesSha256) throw new Error("The posts file does not match this manifest.");
+    const digest = crypto.subtle
+      ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (n) => n.toString(16).padStart(2, "0")).join("")
+      : fileContentRevision(text).split(":")[1];
+    if (digest !== entitiesSha256) throw new Error("The posts file does not match this manifest.");
   }
   const remaining = new Map(chat.channels.map((c) => [c.channelId, { posts: c.messages, deleted: c.deleted }]));
   if (remaining.size !== chat.channels.length) throw new Error("Duplicate channel identifiers.");
   const ids = new Set<string>();
   const posts: Post[] = [];
+  const agents = new Map<string, string>();
   let deleted = 0;
-  const lines = (await entities.text()).split("\n");
+  const lines = text.split("\n");
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
     if (index % 1000 === 999) await new Promise((resolve) => setTimeout(resolve, 0));
     const row: unknown = JSON.parse(line);
     if (!row || typeof row !== "object" || !("kind" in row)) throw new Error("Invalid archive entity.");
+    // Older manifests have an agent ID only. Recover its display name from
+    // the same verified entities file, without retaining provider configuration.
+    if (row.kind === "agent" && "id" in row && typeof row.id === "string" &&
+        "value" in row && row.value && typeof row.value === "object" &&
+        "name" in row.value && typeof row.value.name === "string") {
+      agents.set(row.id, row.value.name);
+    }
     if (row.kind !== "message") continue;
     if (!("value" in row)) throw new Error("Missing post.");
     const post = decodeMessage(row.value);
@@ -95,7 +111,14 @@ export async function parseArchive(manifest: File, entities: File, label: string
     environment: "",
   };
   posts.sort((a, b) => b.sequence - a.sequence);
-  return { info, archive: { chat, posts } };
+  const channels = chat.channels.map((channel) => ({
+    ...channel,
+    threads: channel.threads.map((thread) => ({
+      ...thread,
+      agentName: thread.agentName ?? (thread.agentId ? agents.get(thread.agentId) : null) ?? null,
+    })),
+  }));
+  return { info, archive: { chat: { ...chat, channels }, posts } };
 }
 
 // Keep each import atomic. Listing saved archives never loads their transcripts.

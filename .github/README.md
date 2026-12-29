@@ -28,17 +28,33 @@ Choose the frontend separately on each device. For a standalone web deployment, 
 
 ## Organize work
 
-- Select a project icon and choose a machine. Enable **Thread groups** for that host to create folders. Use a path like `Design / Search` for nesting. A new folder persists with its first message. Move, rename, pin, settle or reopen chats from the tree. Group edits apply to loaded, unarchived members. Use **Native sidebar** for the full upstream navigation.
-- Open **Agents** in a saved chat to assign a device-local alias. Start a normal text message with `@Astra: check the query` to address that chat. For another destination, verify the host and send from its composer. Drafts and attachments stay in their original chats.
-- Open a **Channel room** for a folder or standalone chat. Name up to six working chats in the same project on one host. Select recipients or use `@Astra @Reviewer: compare these options`. Review recipients and any shared context before sending. The feed combines recent replies. Each agent keeps its own native history, model and tools. Open the individual chat for the full transcript.
-- Room membership and workplans live under `.discode` in the host's **No project** folder. People with access to those files can read them. Use **Refresh from host** after another client edits the room. Initialize a project on one device before editing it elsewhere.
-- Use **Workplans** to assign a builder and reviewers, start work, inspect the run, retry or cancel it and settle completed items. Install workflows on that project first. Agents start new workflow threads using the selected models. Approve implementation and publication separately in **Workflows → Needs you**.
-- In **Integrations & cleanup**, configure [GitHub and Wrike](../discode/workflows/README.md) on the host that should run jobs. **Jobs** shows runs, starts manual requests and links to approvals. Automatic polls and webhook processing run on the host even after closing the client. Review the host prerequisites before starting a job.
-- Use [worktree cleanup](../discode/cleanup/README.md) to preview disk savings on settlement. Generated files, linked checkouts and fully merged local branches have separate choices. Deletion requires explicit opt-in.
+Choose a project on the left, then select the machine and checkout. Use **Channels → +** to create a shared channel with or without a working chat. Enter a path such as `Engineering / Releases` for a subchannel. Open the directory to restore archived channels. Archiving keeps the history and leaves any automation running.
+
+**Shared channels** use the selected host’s **No project** workspace. People with access to that workspace can read the channel directory, posts, imported timelines and workplans. The active channel refreshes on focus and periodically while visible. If another device changed a file, reload before editing again. Simultaneous first saves can leave two entries to reconcile.
+
+**Native folders** use T3’s **Thread groups** setting on each host. A folder persists when you save its first chat. Use the thread and folder menus to move, rename, pin, settle or reopen chats. Folder operations cover loaded, unarchived members. Use **Native sidebar** to return to the upstream navigation.
+
+### Talk to agents
+
+- In a channel, name up to six working chats on this checkout. Select recipients or type `@Astra @Reviewer: compare these options`. Review any quoted text and optional context, then send. **Post note** saves text without starting an agent.
+- The channel shows its posts alongside the working chats’ messages. Load earlier messages or open an agent’s chat for its full transcript, tools, attachments and approvals. The channel records the intended recipients before sending. Check the individual chats if delivery is uncertain. A retry targets unconfirmed recipients only.
+- **Agents** also supports device-local names. Start a normal chat message with `@Astra: check the query` to address a saved chat. Review the destination before sending. Existing drafts and attachments stay in their own chats.
+
+### Plan and automate
+
+- Use **Workplans** to assign a builder and reviewers, start a job, inspect approvals, retry, cancel, settle or reopen an item. Agents start new workflow threads using the selected models. The host saves a receipt for a workplan launch. After reconnecting, open the board to recover it. Check Jobs before retrying an unconfirmed launch with its original key.
+- In **Integrations & cleanup**, install [GitHub and Wrike workflows](../discode/workflows/README.md) on the host for this repository. Configure review teams, folder routing and approval rules. Roles capture the selected models when saved. Review and save the rules again if the roster changes.
+- Use **Jobs** to inspect runs, the approval queue, manual requests and schedules. Choose a saved working chat in the same project for command output. Host-side polls and webhooks run even when the client closes. Review the host prerequisites before launching a job.
+
+### Settle work
+
+Open **Settle** in a channel. Link extra chats or include native subfolders to review multiple branches together. Check the selected chats, worktree count and configured project action before confirming. Settlement and file deletion have separate outcomes. Check the action output on the host.
+
+For [worktree cleanup](../discode/cleanup/README.md), preview the project first. Choose named ignored outputs at any depth or carefully review the broader repository `.gitignore` policy. Keep checkout and branch selected to reclaim build space while retaining local work. Removal of clean checkouts and merged local branches requires separate opt-ins. Reopening a chat cannot restore deleted files.
 
 ## Recover history
 
-Follow the [offline conversion guide](../discode/migration/README.md) against a separate backup. Check counts and attachments before switching to a converted home. **Conversation history** imports the manifest and entities file into this device's browser profile for searching old posts and opening matching native chats. Keep the offline files for attachments. To recover folders on the converted host, enable Thread groups and use **Jobs → Restore legacy folders**. Review every proposed assignment.
+Follow the [offline conversion guide](../discode/migration/README.md) on a separate backup. Check counts and attachments before switching to a converted home. **History** imports the manifest and entities file into this device’s browser profile for searching and opening matching native chats. **Continue in channel** copies the selected channel’s undeleted posts to a host after you review the destination, chat links and agent names. Search these posts and quote them in new messages. Keep the offline files for attachments. To recover folders on the converted host, enable Thread groups and use **Jobs → Restore legacy folders**. Review every proposed assignment.
 
 ## Maintain the fork
 

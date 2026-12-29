@@ -1,12 +1,14 @@
 import { workflowName, project, wrike } from "./discode/config.ts";
 import { asks, implement } from "./discode/implementation.ts";
-import { approved, get, inbox, publishOnce, Ticket, write } from "./discode/inbox.ts";
+import { approved, get, inbox, intake, publishOnce, roomTags, routing, Ticket, write } from "./discode/inbox.ts";
 
+const channels = routing("wrike", wrike.routes);
 const Task = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   permalink: Schema.String,
   status: Schema.String,
+  parentIds: Schema.optional(Schema.Array(Schema.String)),
   responsibleIds: Schema.Array(Schema.String),
   description: Schema.optional(Schema.String),
   updatedDate: Schema.optional(Schema.String),
@@ -29,6 +31,15 @@ async function me() {
   return data[0].id;
 }
 
+// The same task can belong to several Wrike projects. Scoped inboxes
+// only claim an unambiguous direct parent, even on separate T3 hosts.
+function routeFor(task: typeof Task.Type) {
+  if (!channels.scoped) return channels.pick("");
+  if (!task.parentIds) throw new Error("Wrike did not return direct folder IDs.");
+  if (task.parentIds.length !== 1) return undefined;
+  return channels.pick(task.parentIds[0]!);
+}
+
 function assigned(task: typeof Task.Type, user: string) {
   return task.status === "Active" && task.responsibleIds.includes(user);
 }
@@ -44,9 +55,10 @@ async function list(id?: string) {
   const scope = `${wrike.host}/${user}`;
   const tickets: Ticket[] = [];
   function include(task: typeof Task.Type) {
-    if (!assigned(task, user)) return;
+    const route = routeFor(task);
+    if (!route || !assigned(task, user)) return;
     // Edits and comments on a continuous assignment do not create more tickets.
-    tickets.push({ id: task.id, title: task.title, url: task.permalink, revision: "assigned", scope });
+    tickets.push({ ...channels.describe(route), id: task.id, title: task.title, url: task.permalink, revision: "assigned", scope });
   }
   if (id) {
     const task = await detail(id);
@@ -55,7 +67,7 @@ async function list(id?: string) {
     let token: string | undefined;
     do {
       const page = Schema.decodeUnknownSync(Page)(await read("tasks", {
-        fields: JSON.stringify(["responsibleIds"]),
+        fields: JSON.stringify(channels.scoped ? ["responsibleIds", "parentIds"] : ["responsibleIds"]),
         ...(token ? { nextPageToken: token } : {
           responsibles: JSON.stringify([user]),
           status: JSON.stringify(["Active"]),
@@ -74,11 +86,14 @@ async function assignment(ticket: Ticket) {
   const user = await me();
   if (`${wrike.host}/${user}` !== ticket.scope) return null;
   const task = await detail(ticket.id);
-  if (!task || !assigned(task, user) || task.permalink !== ticket.url) return null;
+  const route = channels.resolve(ticket);
+  if (!task || !route || routeFor(task) !== route || !assigned(task, user) || task.permalink !== ticket.url) return null;
   return { title: task.title, brief: task.description ?? "" };
 }
 
 const work = Effect.fn(function* (ticket: Ticket, run: { id: string }, legacy = false) {
+  const route = channels.resolve(ticket);
+  if (!route) return yield* T3.stop("Wrike routing changed. Restart this item from Jobs.");
   yield* T3.subject(ticket.url);
   const task = yield* T3.step(
     "read-task",
@@ -86,15 +101,24 @@ const work = Effect.fn(function* (ticket: Ticket, run: { id: string }, legacy = 
     Effect.tryPromise(() => assignment(ticket)),
   );
   if (!task) return yield* T3.stop("Task is no longer active and assigned to this account.");
+  const stillAssigned = async () => {
+    const latest = await assignment(ticket);
+    return latest?.title === task.title && latest.brief === task.brief;
+  };
+  if (route.approveStart) {
+    yield* T3.title(task.title);
+    yield* T3.tags(["discode", "wrike", "intake", ...roomTags(route.roomId)]);
+    yield* intake(route, ticket);
+    const ready = yield* T3.step("approved-task", { returns: Schema.Boolean }, Effect.tryPromise(stillAssigned));
+    if (!ready) return yield* T3.stop("The approved task changed. Start a new request.");
+  }
   const result = yield* implement({
+    assignees: route.assignees, rules: route.rules, roomId: route.roomId,
     source: "wrike",
     legacy,
     runId: run.id,
     ...task,
-    stillAssigned: async () => {
-      const latest = await assignment(ticket);
-      return latest?.title === task.title && latest.brief === task.brief;
-    },
+    stillAssigned,
   });
   if (!legacy && wrike.publish && "prUrl" in result && typeof result.prUrl === "string") {
     const linked = yield* linkPullRequest(run.id, ticket.id, result.prUrl, ticket.scope);
@@ -108,7 +132,7 @@ function relevant(body: string) {
     const events = JSON.parse(body);
     const actions = [
       "TaskCreated", "TaskDeleted", "TaskRestored", "TaskStatusChanged",
-      "TaskResponsiblesAdded", "TaskResponsiblesRemoved",
+      "TaskResponsiblesAdded", "TaskResponsiblesRemoved", "TaskParentsAdded", "TaskParentsRemoved",
     ];
     return Array.isArray(events) && events.some((event) => actions.includes(event?.eventType));
   } catch {
@@ -122,7 +146,7 @@ if (project && wrike.enabled) {
     (ticket, run) => work(ticket, run, true));
   const worker = T3.workflow(workflowName("discode-wrike-task"), { version: 2, payload: Ticket, asks },
     (ticket, run) => work(ticket, run));
-  const sync = inbox({ provider: "wrike", pollMinutes: wrike.pollMinutes, worker, list });
+  const sync = inbox({ selectors: channels.selectors, provider: "wrike", pollMinutes: wrike.pollMinutes, worker, list });
   if (wrike.webhook) {
     T3.workflow(
       workflowName("discode-wrike-webhook"),
@@ -159,7 +183,7 @@ const Target = Schema.Struct({ ...Identity.fields, task: Task });
 async function target(id: string) {
   const user = await me();
   const task = await detail(id);
-  return task?.responsibleIds.includes(user) ? { user, host: wrike.host, task } : null;
+  return task?.responsibleIds.includes(user) && routeFor(task) ? { user, host: wrike.host, task } : null;
 }
 
 // External task edits are possible during an approval wait. Compare against
@@ -190,8 +214,10 @@ function savedTask(value: unknown) {
 }
 
 const createTask = Effect.fn(function* (input: typeof Create.Type, run: { id: string }) {
+  const route = channels.pick(input.folderId);
+  if (!route) return yield* T3.stop("This folder is outside the configured project routes.");
   yield* T3.title(`Create · ${input.title}`);
-  yield* T3.tags(["discode", "wrike", "create"]);
+  yield* T3.tags(["discode", "wrike", "create", ...roomTags(route.roomId)]);
   const owner = yield* T3.step("account", { returns: Identity },
     Effect.tryPromise(async () => ({ user: await me(), host: wrike.host })));
   const choice = yield* approved(
@@ -245,7 +271,7 @@ const updateTask = Effect.fn(function* (input: typeof Update.Type, run: { id: st
   const { task } = before;
   yield* T3.subject(task.permalink);
   yield* T3.title(`Update · ${task.title}`);
-  yield* T3.tags(["discode", "wrike", "update"]);
+  yield* T3.tags(["discode", "wrike", "update", ...roomTags(routeFor(task)?.roomId)]);
   const choice = yield* approved(
     "approve-update",
     `Update Wrike task ${task.id} · ${task.title}?`,
@@ -288,7 +314,7 @@ const linkPullRequest = Effect.fn(function* (
   const { task } = before;
   yield* T3.subject(task.permalink);
   if (!scope) yield* T3.title(`Link PR · ${task.title}`);
-  yield* T3.tags(["discode", "wrike", "link"]);
+  yield* T3.tags(["discode", "wrike", "link", ...roomTags(routeFor(task)?.roomId)]);
   const text = `Pull request: ${prUrl}`;
   const choice = yield* approved(
     "approve-link", `Add this comment to Wrike task ${task.id} · ${task.title}?`, text, ["Link PR"],

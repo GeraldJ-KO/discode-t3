@@ -1,5 +1,8 @@
 import RestoreFolders from "./RestoreFolders";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { closeChannel, openChannel, useActiveChannel } from "./directory";
+import { useAtomCommand } from "../state/use-atom-command";
+import type { WorkflowRun } from "@t3tools/contracts/workflow";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
@@ -8,11 +11,53 @@ import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import JobStart, { starters } from "./JobStart";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
 import { useProjects, useQuietThreadShell } from "../state/entities";
-import { projectSuffix } from "./workflowBundle";
+import { configFrom, projectSuffix, workflowFile } from "./workflowBundle";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 
-function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; label: string; close: () => void; initialFilter: string }) {
+interface Target {
+  environmentId?: EnvironmentId | undefined;
+  projectId?: ProjectId | undefined;
+  roomId?: string | undefined;
+}
+
+function integrations(detail: Target) {
+  window.dispatchEvent(new CustomEvent("discode:settings", { detail }));
+}
+
+function Recovery({ id, run }: { id: EnvironmentId; run: WorkflowRun }) {
+  const resume = useAtomCommand(serverEnvironment.resumeWorkflowRun);
+  const cancel = useAtomCommand(serverEnvironment.cancelWorkflowRun);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [error, report] = useState("");
+  const act = async (stop: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const input = { runId: run.runId };
+      const result = stop
+        ? await cancel({ environmentId: id, input: { ...input, reason: "Cancelled from Jobs" } })
+        : await resume({ environmentId: id, input });
+      if (result._tag !== "Success") report("Could not confirm. Open the run before retrying.");
+      setConfirm(false);
+    } finally { setBusy(false); }
+  };
+  return <div className="dc-line dc-wrap">
+    {run.retired && <small>Restore this workflow version to resume.</small>}
+    {run.status === "paused" && !run.retired &&
+      <button className="dc-subtle" disabled={busy} onClick={() => void act(false)}>Resume</button>}
+    <button className="dc-subtle" disabled={busy} onClick={() => confirm ? void act(true) : setConfirm(true)}>
+      {confirm ? "Confirm cancellation" : "Cancel run"}
+    </button>
+    {confirm && <button className="dc-subtle" onClick={() => setConfirm(false)}>Keep running</button>}
+    {error && <small role="alert">{error}</small>}
+  </div>;
+}
+
+function HostJobs({ id, label, close, initialFilter, projectId, roomId }: Target & {
+  id: EnvironmentId; label: string; close: () => void; initialFilter: string;
+}) {
   const navigate = useNavigate();
   const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId: id, input: {} }));
   const [selected, select] = useState<(typeof starters)[number]["name"] | "">("");
@@ -20,15 +65,24 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
   const workflows = live.data?.workflows ?? [];
   const { shownTarget } = useShownThreadRouteTarget();
   const active = useQuietThreadShell(shownTarget?.kind === "server" ? shownTarget.threadRef : null);
-  const installs = useProjects().filter(p => p.environmentId === id &&
-    workflows.some(w => w.name === "discode-workplan" + projectSuffix(p.id)));
-  const [choice, choose] = useState("");
-  const project = installs.find(p => p.id === (choice || active?.projectId)) ?? installs[0];
+  const definitions = useEnvironmentQuery(serverEnvironment.workflowDefinition({ environmentId: id, input: {} }));
+  const projects = useProjects().filter(p => p.environmentId === id && !p.archivedAt && !p.isScratch);
+  const [choice, choose] = useState(projectId ?? (active?.environmentId === id ? active.projectId : undefined));
+  const project = projects.find(p => p.id === choice);
   const suffix = project ? projectSuffix(project.id) : "";
+  const room = project && project.id === projectId ? roomId : undefined;
+  const [roomOnly, setRoomOnly] = useState(!!room);
+  const manual = workflows.some(w => w.name === "discode-workplan");
+  const source = definitions.data?.files.find(f => f.name === workflowFile(suffix))?.source;
+  const config = source && configFrom(source);
+  const canLaunch = !live.error && !live.data?.definition?.problem &&
+    (!project ? !choice && manual : !!config && config.project === project.workspaceRoot &&
+      !definitions.isPending && !definitions.error && !definitions.data?.problem);
   const belongs = (name: string) => name.startsWith("discode-") && (suffix ? name.endsWith(suffix) : !name.includes("--"));
   const jobs = workflows.filter(job => belongs(job.name));
   const available = starters.filter((item) => jobs.some((job) => job.name === item.name + suffix));
   const runs = (live.data?.runs ?? []).filter((run) => belongs(run.workflow) &&
+    (!roomOnly || !room || run.tags?.includes("room-" + room)) &&
     run.status !== "skipped" && (!filter || run.workflow.startsWith("discode-" + filter)));
   const needsInput = new Set(live.data?.questions.map((item) => item.runId));
   const open = (page: { run?: string; view?: "queue"; definitions?: true }) => {
@@ -42,11 +96,26 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
         <button className="dc-subtle" onClick={() => open({ view: "queue" })}>Needs you · {needsInput.size}</button>
         <button className="dc-subtle" onClick={() => open({ definitions: true })}>Definitions</button>
       </div>
-      {project && <label>Automation project
-        <select value={project.id} onChange={e => { choose(e.target.value); select(""); }}>
-          {installs.map(p => <option key={p.id} value={p.id}>{p.title} · {p.workspaceRoot}</option>)}
+      <label>Automation project
+        <select value={choice ?? ""} onChange={e => {
+          choose(projects.find(p => p.id === e.target.value)?.id); select(""); setRoomOnly(false);
+        }}>
+          <option value="">{manual ? "Manual installation" : "Choose a repository"}</option>
+          {choice && !project && <option value={choice}>Project unavailable</option>}
+          {projects.map(p => <option key={p.id} value={p.id}>{p.title} · {p.workspaceRoot}
+            {workflows.some(w => w.name === "discode-workplan" + projectSuffix(p.id)) ? " · installed" : ""}
+          </option>)}
         </select>
-      </label>}
+      </label>
+      <div className="dc-line dc-wrap">
+        <button className="dc-subtle" onClick={() => integrations({ environmentId: id, projectId: project?.id, roomId: room })}>
+          Integrations
+        </button>
+        {room && project && <button className="dc-subtle" onClick={() => { close(); openChannel({ environmentId: id, projectId: project.id }, room); }}>
+          Back to channel
+        </button>}
+      </div>
+      {!!jobs.length && !canLaunch && <p role="alert">Select a valid installation before launching. Check definitions and the registered project path.</p>}
       {live.error && <p role="alert">{live.error} <button onClick={live.refresh}>Retry</button></p>}
       {live.data?.definition?.problem && <p role="alert">{live.data.definition.problem}</p>}
       {!live.data && !live.error && <p>Reading workflows…</p>}
@@ -56,18 +125,19 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
       </div>}
       {jobs.length > 0 && (
         <>
-          <div className="dc-line dc-wrap">
+          {canLaunch && <div className="dc-line dc-wrap">
             <strong>Start manually</strong>
             {available.map((starter) => (
               <button key={starter.name} className="dc-subtle" aria-pressed={starter.name === selected}
                 onClick={() => select(selected === starter.name ? "" : starter.name)}>{starter.label}</button>
             ))}
-          </div>
-          {selected && available.some((s) => s.name === selected) && <JobStart key={selected + suffix} suffix={suffix} workflow={selected} id={id} runs={live.data?.runs ?? []} inspect={run => open({ run })} />}
+          </div>}
+          {canLaunch && selected && available.some((s) => s.name === selected) && <JobStart projectId={project?.id} roomId={room} key={selected + suffix} suffix={suffix} workflow={selected} id={id} runs={live.data?.runs ?? []} inspect={run => open({ run })} />}
           {jobs.filter((job) => job.triggers.length > 0).map((job) => (
             <small key={job.name}>{job.name.split("--")[0]} · {job.triggers.join(", ")}</small>
           ))}
           <div className="dc-line dc-wrap">
+            {room && <button className="dc-subtle" aria-pressed={roomOnly} onClick={() => setRoomOnly(!roomOnly)}>This channel only</button>}
             {["", "github", "wrike", "workplan"].map((kind, index) => (
               <button className="dc-subtle" key={kind} aria-pressed={filter === kind}
                 onClick={() => setFilter(kind)}>{["Recent", "Reviews", "Tickets", "Workplans"][index]}</button>
@@ -75,13 +145,20 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
           </div>
           {!runs.length && <p>No matching recent runs.</p>}
           <div className="dc-list">
-            {runs.slice(0, 40).map((run) => (
-              <button key={run.runId} className="dc-row" onClick={() => open({ run: run.runId })}>
-                <span className="dc-fill"><strong>{run.title || run.workflow}</strong>
-                  <small>{run.workflow.split("--")[0]} · {new Date(run.updatedAt).toLocaleString()}</small></span>
-                <span className="dc-status">{needsInput.has(run.runId) ? "Needs you" : run.status}</span>
-              </button>
-            ))}
+            {runs.slice(0, 40).map(run => {
+              const channel = run.tags?.find(t => t.startsWith("room-"))?.slice(5);
+              return <article key={run.runId}>
+                <button className="dc-row" onClick={() => open({ run: run.runId })}>
+                  <span className="dc-fill"><strong>{run.title || run.workflow}</strong>
+                    <small>{run.workflow.split("--")[0]} · {new Date(run.updatedAt).toLocaleString()}</small>
+                    {run.detail && <small>{run.detail}</small>}</span>
+                  <span className="dc-status">{needsInput.has(run.runId) ? "Review decision" : run.status}</span>
+                </button>
+                {channel && project && <button className="dc-subtle" onClick={() => {
+                  close(); openChannel({ environmentId: id, projectId: project.id }, channel); }}>Open linked channel</button>}
+                {run.endedAt === null && <Recovery id={id} run={run}/>}
+              </article>;
+            })}
           </div>
         </>
       )}
@@ -89,7 +166,14 @@ function HostJobs({ id, label, close, initialFilter }: { id: EnvironmentId; labe
   );
 }
 
-export default function AutomationPanel({ close, host: initialHost, filter }: { close: () => void; host: EnvironmentId | undefined; filter: string }) {
+export default function AutomationPanel({ close, host, filter = "", environmentId, projectId: requestedProject, roomId: requestedRoom }: Target & {
+  close: () => void; host?: EnvironmentId | undefined; filter?: string;
+}) {
+  const channel = useActiveChannel();
+  const initialHost = environmentId ?? host ?? channel?.ref.environmentId;
+  const projectId = requestedProject ?? (initialHost === channel?.ref.environmentId ? channel?.ref.projectId : undefined);
+  const roomId = requestedRoom ?? (initialHost === channel?.ref.environmentId && projectId === channel?.ref.projectId
+    ? channel?.roomId : undefined);
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const { environments } = useEnvironments();
@@ -100,8 +184,9 @@ export default function AutomationPanel({ close, host: initialHost, filter }: { 
     initialHost ?? (shownTarget?.kind === "server" ? shownTarget.threadRef.environmentId : undefined),
   );
   const id = selection ?? enabled[0] ?? connected[0];
-  const host = environments.find((e) => e.environmentId === id);
+  const selectedHost = environments.find((e) => e.environmentId === id);
   const leave = () => {
+    closeChannel();
     if (isMobile) setOpenMobile(false);
     close();
   };
@@ -112,28 +197,31 @@ export default function AutomationPanel({ close, host: initialHost, filter }: { 
           const next = environments.find((item) => item.environmentId === event.target.value);
           if (next) choose(next.environmentId);
         }}>
-          {!host && <option value={id ?? ""}>Select an environment</option>}
+          {!selectedHost && <option value={id ?? ""}>Select an environment</option>}
           {environments.map((env) =>
             <option key={env.environmentId} value={env.environmentId}>{env.label}{connected.includes(env.environmentId) ? "" : " (offline)"}</option>
           )}
         </select>
       </label>
       <div className="dc-line dc-wrap">
-        <button className="dc-subtle" onClick={() => window.dispatchEvent(new Event("discode:settings"))}>Integrations</button>
+        {id && !enabled.includes(id) && <button className="dc-subtle" onClick={() =>
+          integrations({ environmentId: id, projectId: id === initialHost ? projectId : undefined, roomId: id === initialHost ? roomId : undefined })}>
+          Integrations
+        </button>}
         <button className="dc-subtle" onClick={() => { leave(); void navigate({ to: "/settings/scheduled-tasks",
           search: { machine: id, environmentId: id } }); }}>Schedules &amp; webhooks</button>
         <button className="dc-subtle" onClick={() => { leave(); void navigate({ to: "/settings/worktrees",
           search: { machine: id } }); }}>Worktree cleanup</button>
       </div>
-      {!id || !host || !connected.includes(id) ? <p>Choose a connected host to inspect its jobs.</p>
+      {!id || !selectedHost || !connected.includes(id) ? <p>Choose a connected host to inspect its jobs.</p>
         : !enabled.includes(id) ? (
           <div className="dc-box">
-            <p>Enable Workflows in Labs on {host.label} to use reviews, tickets and workplans. Scheduled tasks work independently.</p>
+            <p>Enable Workflows in Labs on {selectedHost.label} to use reviews, tickets and workplans. Scheduled tasks work independently.</p>
             <button className="dc-primary" onClick={() => { leave(); void navigate({ to: "/settings/labs",
               search: { machine: id } }); }}>Open Labs</button>
           </div>
-        ) : <HostJobs key={id} initialFilter={filter} id={id} label={host.label} close={leave} />}
-      {id && host && connected.includes(id) && <RestoreFolders key={"restore-" + id} id={id} label={host.label} />}
+        ) : <HostJobs key={id} projectId={id === initialHost ? projectId : undefined} roomId={id === initialHost ? roomId : undefined} initialFilter={filter} id={id} label={selectedHost.label} close={leave} />}
+      {id && selectedHost && connected.includes(id) && <RestoreFolders key={"restore-" + id} id={id} label={selectedHost.label} />}
     </div>
   );
 }

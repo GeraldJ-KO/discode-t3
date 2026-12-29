@@ -1,4 +1,5 @@
-import { workflowName } from "./config.ts";
+import { createHash } from "node:crypto";
+import { workflowName, project, baseRef, github, wrike } from "./config.ts";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -95,35 +96,103 @@ export function publishOnce(
   }));
 }
 
+const TextField = Schema.String.check(Schema.isPattern(/\S/));
+const Route = Schema.Struct({
+  match: Schema.String,
+  roomId: Schema.String,
+  rules: Schema.String,
+  approveStart: Schema.Boolean,
+  assignees: Schema.Array(Schema.Struct({
+    name: TextField,
+    instanceId: TextField,
+    model: TextField,
+    focus: Schema.String,
+  })).check(Schema.isMaxLength(6)),
+});
+export type Route = typeof Route.Type;
+
+export function routing(provider: "github" | "wrike", input: unknown) {
+  const routes = Schema.decodeUnknownSync(Schema.Array(Route))(input ?? []);
+  if (new Set(routes.map((r) => r.match)).size !== routes.length ||
+      (provider === "wrike" && routes.length > 1 && routes.some((r) => !r.match))) {
+    throw new Error("Each routing rule needs a unique branch or Wrike folder ID.");
+  }
+  for (const route of routes) {
+    const names = route.assignees.map(member => member.name.toLowerCase());
+    if (new Set(names).size !== names.length) throw new Error("Use distinct names for each role.");
+  }
+  const fallback: Route = { match: "", roomId: "", rules: "", approveStart: false, assignees: [] };
+  const pick = (value: string) => routes.length === 0 ? fallback :
+    routes.find((r) => r.match === value) ?? routes.find((r) => !r.match);
+  // A replay must not silently hand a pending approval to a changed team,
+  // project or publication target. Rule edits alone do not enqueue a backlog.
+  const fingerprint = (route: Route) => createHash("sha256").update(JSON.stringify([
+    project, baseRef, github.repository, github.publish, provider, route,
+    ...(provider === "wrike" ? [wrike.host, wrike.publish] : [github.reviewer]),
+  ])).digest("hex");
+  return {
+    pick,
+    scoped: routes.some((r) => !!r.match),
+    selectors: JSON.stringify(routes.length ? routes.map(r => r.match).sort() : [""]),
+    describe: (route: Route) => ({ route: route.match, roomId: route.roomId, policy: fingerprint(route) }),
+    resolve: (ticket: Ticket) => {
+      const route = pick(ticket.route ?? "");
+      if (!route || route.match !== (ticket.route ?? "")) return undefined;
+      if (!ticket.policy) return routes.length === 0 ? fallback : undefined;
+      return ticket.policy === fingerprint(route) ? route : undefined;
+    },
+  };
+}
+
+export const intake = Effect.fn(function* (route: Route, ticket: Ticket) {
+  if (!route.approveStart) return;
+  const models = route.assignees.map(a => a.name + " · " + a.instanceId + " / " + a.model);
+  const answer = yield* T3.ask("approve-start", {
+    kind: "intake", title: "Start agents for " + ticket.title + "?",
+    choices: ["Skip", "Start agents"],
+    data: { body: [ticket.url, models.join("\n") || "Project default", route.rules].join("\n\n") },
+  });
+  if (Option.isNone(answer) || answer.value.choice !== "Start agents" || !answer.value.answeredBySession) {
+    return yield* T3.stop("Agent start declined or not confirmed in T3.");
+  }
+});
+
+export const roomTags = (roomId?: string) => roomId ? ["room-" + roomId] : [];
+
 export const Ticket = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   url: Schema.String,
   revision: Schema.String,
   scope: Schema.String,
+  route: Schema.optional(Schema.String),
+  roomId: Schema.optional(Schema.String),
+  policy: Schema.optional(Schema.String),
 });
 
 export type Ticket = typeof Ticket.Type;
 
 const Snapshot = Schema.Struct({
   scan: Schema.String,
+  selectors: Schema.optional(Schema.String),
   initialized: Schema.Boolean,
   items: Schema.Record(
     Schema.String,
-    Schema.Struct({ revision: Schema.String, runId: Schema.NullOr(Schema.String) }),
+    Schema.Struct({ revision: Schema.String, route: Schema.optional(Schema.String), runId: Schema.NullOr(Schema.String) }),
   ),
 });
 
 interface Inbox {
   provider: "github" | "wrike";
   pollMinutes: number;
+  selectors: string;
   worker: Parameters<typeof T3.start<Ticket>>[0];
   list: (id?: string) => Promise<{ scope: string; tickets: Ticket[] }>;
 }
 
 // One writer per inbox. A webhook, a tick and a manual request all read fresh
 // provider state inside the same serialized step, including after a retry.
-export function inbox({ provider, pollMinutes, worker, list }: Inbox) {
+export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox) {
   // Listing is a read-only manual request, so browsing the backlog does
   // not reset its baseline or start jobs. Keep detail out of the live feed.
   T3.workflow(
@@ -133,15 +202,16 @@ export function inbox({ provider, pollMinutes, worker, list }: Inbox) {
       yield* T3.title(provider === "github" ? "Ready pull requests" : "Active assignments");
       const rows = yield* T3.step("read-inbox", {
         returns: Schema.Struct({ total: Schema.Int, items: Schema.Array(Schema.Struct({
-          id: Schema.String, title: Schema.String, runId: Schema.NullOr(Schema.String),
+          id: Schema.String, title: Schema.String, roomId: Schema.optional(Schema.String), runId: Schema.NullOr(Schema.String),
         })) }),
       }, Effect.gen(function* () {
         const { tickets, scope } = yield* Effect.tryPromise(() => list());
         const store = T3.store.entry(`${workflowName("discode")}/${provider}/${scope}`, Snapshot);
         const before = Option.getOrUndefined(yield* store.get);
         return { total: tickets.length, items: tickets.slice(0, 500).map(ticket => ({
-          id: ticket.id, title: ticket.title.slice(0, 220),
-          runId: before?.items[ticket.id]?.revision === ticket.revision ? before.items[ticket.id]?.runId ?? null : null,
+          id: ticket.id, title: ticket.title.slice(0, 220), roomId: ticket.roomId ?? "",
+          runId: before?.items[ticket.id]?.revision === ticket.revision &&
+            (before.items[ticket.id]?.route ?? "") === (ticket.route ?? "") ? before.items[ticket.id]?.runId ?? null : null,
         })) };
       }));
       return rows;
@@ -180,13 +250,17 @@ export function inbox({ provider, pollMinutes, worker, list }: Inbox) {
             const replacement = target && prior.items[target]?.runId;
             return { eligible: tickets.length, started: replacement ? [replacement] : [] };
           }
+          // Broadening the project's filters must not launch a preexisting
+          // backlog. Baseline new matches, but retain changes to known PRs.
+          const previousSelectors = prior?.selectors ?? '[""]';
+          const rebaseline = previousSelectors !== selectors;
           const items = { ...prior?.items };
           const current = new Map(tickets.map((ticket) => [ticket.id, ticket]));
           const started: string[] = [];
           for (const [id, old] of Object.entries(items)) {
             if (target && id !== target) continue;
             const ticket = current.get(id);
-            if (ticket?.revision === old.revision && !input.force) continue;
+            if (ticket?.revision === old.revision && (ticket.route ?? "") === (old.route ?? "") && !input.force) continue;
             if (old.runId) {
               yield* T3.cancel(old.runId, ticket ? "Replaced by a new run" : "No longer eligible");
             }
@@ -194,9 +268,12 @@ export function inbox({ provider, pollMinutes, worker, list }: Inbox) {
           }
           for (const ticket of current.values()) {
             const { id, revision, url } = ticket;
+            const route = ticket.route ?? "";
             if (items[id]?.runId || (items[id] && !target)) continue;
-            if (!target && !prior?.initialized) {
-              items[id] = { revision, runId: null };
+            const known = prior?.items[id];
+            if (!target && (!prior?.initialized ||
+                (rebaseline && (!known || (known.route ?? "") !== route)))) {
+              items[id] = { revision, route, runId: null };
               continue;
             }
             // A crash after start but before saving the snapshot repeats the
@@ -206,10 +283,13 @@ export function inbox({ provider, pollMinutes, worker, list }: Inbox) {
               key: `${scope}/${id}/${revision}/${epoch}`,
               subject: url,
             });
-            items[id] = { revision, runId };
+            items[id] = { revision, route, runId };
             started.push(runId);
           }
-          yield* store.set({ scan: run.id, initialized: !target || !!prior?.initialized, items });
+          yield* store.set({
+            scan: run.id, initialized: !target || !!prior?.initialized, items,
+            selectors: target ? previousSelectors : selectors,
+          });
           return { eligible: current.size, started };
         }),
       );

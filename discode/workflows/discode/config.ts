@@ -4,6 +4,7 @@ export const baseRef = "origin/main";
 
 export const github = {
   repository: "", // owner/repo enables GitHub
+  routes: [], // optional channel teams by target branch, see README
   reviewer: "", // optional GitHub login to restrict intake to direct review requests
   publish: false, // enable interactive publication approvals
   pollMinutes: 0,
@@ -11,6 +12,7 @@ export const github = {
 };
 
 export const wrike = {
+  routes: [], // optional channel teams by direct folder ID
   enabled: false,
   host: "www.wrike.com",
   publish: false, // enable interactive publication approvals
