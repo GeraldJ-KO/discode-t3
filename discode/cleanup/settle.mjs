@@ -15,6 +15,7 @@ const generated = new Set(["node_modules", ".next", ".nuxt", ".turbo", ".vite", 
   "target", "coverage"]);
 const privateNames = new Set([
   ".git", ".gitignore", ".gitattributes", ".gitmodules", ".hg", ".svn", ".jj", ".t3", ".discode",
+  ".discode-posts", ".discode-receipts", ".codex", ".claude", ".cursor", ".opencode", ".vscode", ".idea",
   ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config", ".npmrc", ".netrc", ".pypirc",
   ".yarnrc", ".yarnrc.yml", "auth.json", ".git-credentials", ".htpasswd", ".terraform", ".vault",
   "userdata", "backups", "uploads", ".venv", "venv", ".local", ".yarn", ".pnpm-store",

@@ -13,7 +13,7 @@ import { projectEnvironment } from "../state/projects";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { workingChatIdle } from "./threadSafety";
+import { readSettlementPolicy, workingChatIdle } from "./threadSafety";
 import { useHostActions } from "./hostActions";
 import type { PlanItem, RoomData } from "./roomState";
 import { configFrom, projectSuffix, workflowFile } from "./workflowBundle";
@@ -148,7 +148,7 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
   const [expanded, toggle] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
-  const [settling, confirmSettle] = useState(false);
+  const [settling, confirmSettle] = useState<{ signature: string; commands: readonly string[] }>();
   const [deleting, confirmDelete] = useState(false);
   const navigate = useNavigate();
   const host = useHostActions(id, projectId);
@@ -170,28 +170,35 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
     } catch { /* Retry with the original idempotency key to recover a missing response. */ }
   }
   const runId = confirmed ?? run?.runId ?? recovered;
-  const detail = useEnvironmentQuery((expanded || !!recovered) && runId
+  // A run can age out of the recent list while this device is offline.
+  // Resolve open work by its pinned ID even when the card is collapsed.
+  const closed = item.stage === "done" || item.stage === "cancelled";
+  const detail = useEnvironmentQuery((expanded || (!closed && !run)) && runId
     ? serverEnvironment.workflowRun({ environmentId: id, input: { runId } }) : null);
   const target = run ?? detail.data?.run;
-  const current = target?.workflow === "discode-workplan" + suffix && target.title.startsWith(marker(item)) ? target : undefined;
+  const current = target?.workflow === "discode-workplan" + suffix && target.runId === runId &&
+    target.title.startsWith(marker(item)) ? target : undefined;
   useEffect(() => {
     if (current && !confirmed) record(current.runId);
   }, [current, confirmed, record]);
   const all = useQuietThreadShells();
   const linked = current ? all.filter(t => t.environmentId === id && t.workflowRun?.runId === current.runId && t.workflowRun.workflow === current.workflow) : [];
-  const closed = item.stage === "done" || item.stage === "cancelled";
   const disabled = pending || busy || host.busy || receipt.isPending;
   const update = (stage: PlanItem["stage"]) => save({ ...item, stage, ...(runId ? { runId } : {}) });
   const start = async () => {
-    if (disabled || !ready || current || host.disabled) return;
+    if (disabled || !ready || runId || host.disabled) return;
     if (item.stage === "planned" && !(await update("requested"))) return;
     await host.start("discode-workplan", { roomId, title: marker(item) + " " + item.title, brief: item.brief,
-      ...(item.assignees.length ? { assignees: item.assignees } : {}) }, key(item), suffix, record);
+      ...(item.assignees.length ? { assignees: item.assignees } : {}) }, key(item), suffix, record, cwd);
   };
   const settle = async () => {
-    if (!current || !ended(current) || !detail.data || !ended(detail.data.run) || detail.isPending) {
+    if (!current || !ended(current) || !detail.data || detail.data.run.runId !== current.runId || !ended(detail.data.run) || detail.isPending) {
       setNotice("Refreshing the final step list. Check the run before settling.");
       detail.refresh();
+      return;
+    }
+    if (detail.data.steps.some(step => step.threadId && step.environmentId && step.environmentId !== id)) {
+      setNotice("This workplan also has chats on another host. Settle those chats on their own host or close the item only.");
       return;
     }
     const ids = new Set(detail.data.steps.flatMap(s => s.threadId && (!s.environmentId || s.environmentId === id)
@@ -200,15 +207,30 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
     if (ids.size !== known.length || known.some(t => t.projectId !== projectId || (!t.archivedAt && !workingChatIdle(t)))) {
       setNotice("Some working chats are unavailable or still active. Resolve them before settling."); return;
     }
-    if (!settling) { confirmSettle(true); return; }
-    confirmSettle(false);
+    const policy = readSettlementPolicy(id, projectId);
+    if (!policy) {
+      setNotice("Reconnect and reload the project settings before settling.");
+      confirmSettle(undefined);
+      return;
+    }
+    const signature = JSON.stringify([current.runId, policy,
+      known.map(t => [t.id, t.branch, t.worktreePath, t.settledOverride, t.archivedAt])]);
+    if (settling?.signature !== signature) {
+      setNotice(settling ? "The working chats or project action changed. Review the new selection." : "");
+      confirmSettle({ signature, commands: policy.scripts.map(script => script.command) });
+      return;
+    }
+    confirmSettle(undefined);
     setBusy(true);
     try {
       for (const t of known) {
         if (t.settledOverride === "settled" || t.archivedAt) continue;
         const ref = scopeThreadRef(id, t.id);
         const latest = readThreadShell(ref);
-        if (!latest || latest.projectId !== projectId || latest.workflowRun?.runId !== current.runId ||
+        if (JSON.stringify(readSettlementPolicy(id, projectId)) !== JSON.stringify(policy)) {
+          setNotice("The project, connection or settlement action changed. Remaining chats were skipped."); return;
+        }
+        if (!latest || latest.settledOverride === "settled" || latest.projectId !== projectId || latest.workflowRun?.runId !== current.runId ||
             latest.worktreePath !== t.worktreePath || latest.branch !== t.branch || !workingChatIdle(latest) ||
             (await actions.settleThread(ref))._tag !== "Success") {
           setNotice("One chat could not settle. Completed settlements are preserved."); return;
@@ -218,7 +240,7 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
     } finally { setBusy(false); }
   };
   return <article className="dc-box">
-    <button className="dc-row" onClick={() => toggle(!expanded)} aria-expanded={expanded}>
+    <button className="dc-row" onClick={() => { toggle(!expanded); confirmSettle(undefined); }} aria-expanded={expanded}>
       <span className="dc-fill"><strong>{item.title}</strong><small>
         {item.assignees.map(a => "@" + a.name).join(" · ") || "Project default"}
       </small></span>
@@ -226,7 +248,12 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
     </button>
     {expanded && <>
       <div className="dc-message">{item.brief}</div>
-      {settling && <p role="alert">This settles the linked working chats and runs any automatic project actions, including cleanup. Closing the item alone keeps all chats open.</p>}
+      {settling && <div className="dc-box">
+        <p role="alert">Settling the linked working chats runs the project’s automatic action, which may delete files or branches. Closing the item alone leaves the chats open.</p>
+        {settling.commands.length ? settling.commands.map(command => <code key={command}>{command}</code>) :
+          <small>No automatic settlement action configured.</small>}
+        <button className="dc-subtle" onClick={() => confirmSettle(undefined)}>Keep chats open</button>
+      </div>}
       {item.previousRuns?.map(previous => <button className="dc-subtle" key={previous} onClick={() => {
         close(); void navigate({ to: "/workflows", search: { env: id, run: previous } });
       }}>Previous attempt · {previous}</button>)}
@@ -234,6 +261,8 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
       {current?.detail && <p>{current.detail}</p>}
       {target && !current && <p role="alert">The linked run does not belong to this workplan. No actions are available.</p>}
       {item.stage === "requested" && !runId && <small>Retry launch to retrieve the same request after a lost connection. The existing key prevents a second run.</small>}
+      {item.stage === "requested" && !confirmed && !run && <button className="dc-subtle"
+        disabled={disabled} onClick={receipt.refresh}>Check host receipt</button>}
       {receipt.error && <p role="alert">{receipt.error}</p>}
       {detail.error && <p role="alert">{detail.error}</p>}
       {linked.map(t => <button key={t.id} className="dc-row" onClick={() => {
@@ -250,7 +279,7 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
         {runId && <button className="dc-primary" onClick={() => {
           close(); void navigate({ to: "/workflows", search: { env: id, run: runId } });
         }}>Run & approvals</button>}
-        {runId && !item.runId && <button className="dc-subtle" disabled={disabled}
+        {current && !item.runId && <button className="dc-subtle" disabled={disabled}
           onClick={() => void update(item.stage)}>Pin run to item</button>}
         {current && current.status === "paused" && <button className="dc-subtle" disabled={disabled}
           onClick={() => void resume({ environmentId: id, input: { runId: current.runId } })}>Resume</button>}
@@ -265,11 +294,11 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
         </>}
         {!runId && !closed && item.stage === "planned" && <button className="dc-subtle" disabled={disabled}
           onClick={() => void update("cancelled")}>Cancel item</button>}
-        {(closed || (current && ended(current))) && <button className="dc-subtle" disabled={disabled || !!current && !ended(current)}
+        {(closed || (current && ended(current))) && <button className="dc-subtle" disabled={disabled || (!!runId && (!current || !ended(current)))}
           onClick={() => void save({ id: item.id, title: item.title, brief: item.brief,
             previousRuns: [...(item.previousRuns ?? []), ...(runId ? [runId] : [])],
             assignees: item.assignees, stage: "planned", attempt: item.attempt + 1 })}>Reopen as new attempt</button>}
-        {closed && <button className="dc-subtle" disabled={disabled} onClick={() =>
+        {closed && <button className="dc-subtle" disabled={disabled || (!!runId && (!current || !ended(current)))} onClick={() =>
           deleting ? void remove() : confirmDelete(true)}>{deleting ? "Confirm removal from board" : "Remove item"}</button>}
       </div>
       {(notice || host.message) && <p role="status">{notice || host.message}</p>}

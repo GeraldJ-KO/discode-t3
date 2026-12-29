@@ -1,4 +1,4 @@
-import { EnvironmentId, ProjectId, ThreadId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId, MessageId, CommandId } from "@t3tools/contracts/baseSchemas";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
@@ -24,7 +24,9 @@ const Item = Schema.Struct({
 });
 export const Post = Schema.Struct({
   id: Schema.String, at: Schema.String, text: Schema.String,
-  to: Schema.Array(Schema.Struct({ ...Member.fields, messageId: MessageId })),
+  to: Schema.Array(Schema.Struct({
+    ...Member.fields, messageId: MessageId, commandId: Schema.optional(CommandId),
+  })).check(Schema.isMaxLength(6)),
 });
 export type ChannelPost = typeof Post.Type;
 const Room = Schema.Struct({

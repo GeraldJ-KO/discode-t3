@@ -37,18 +37,18 @@ Choose a project on the left, then select the machine and checkout. Use **Channe
 ### Talk to agents
 
 - In a channel, name up to six working chats on this checkout. Select recipients or type `@Astra @Reviewer: compare these options`. Review any quoted text and optional context, then send. **Post note** saves text without starting an agent.
-- The channel shows its posts alongside the working chats’ messages. Load earlier messages or open an agent’s chat for its full transcript, tools, attachments and approvals. The channel records the intended recipients before sending. Check the individual chats if delivery is uncertain. A retry targets unconfirmed recipients only.
+- The channel shows its posts alongside the working chats’ messages. Load earlier messages or open an agent’s chat for its full transcript, tools, attachments and approvals. The channel records the intended recipients before sending. If the connection drops, open **Review delivery** on the original post. Check the individual chats before retrying. Discode reuses T3’s command ID for each unconfirmed recipient, even on a different client. Posts from older builds without these IDs cannot be retried this way.
 - **Agents** also supports device-local names. Start a normal chat message with `@Astra: check the query` to address a saved chat. Review the destination before sending. Existing drafts and attachments stay in their own chats.
 
 ### Plan and automate
 
-- Use **Workplans** to assign a builder and reviewers, start a job, inspect approvals, retry, cancel, settle or reopen an item. Agents start new workflow threads using the selected models. The host saves a receipt for a workplan launch. After reconnecting, open the board to recover it. Check Jobs before retrying an unconfirmed launch with its original key.
+- Use **Workplans** to assign a builder and reviewers, start a job, inspect approvals, retry, cancel, settle or reopen an item. Agents start new workflow threads using the selected models. The host saves a receipt for a workplan launch. After reconnecting, open the board to recover it. If a launch is still unconfirmed, use **Check host receipt** and inspect Jobs before retrying with the original key.
 - In **Integrations & cleanup**, install [GitHub and Wrike workflows](../discode/workflows/README.md) on the host for this repository. Configure review teams, folder routing and approval rules. Roles capture the selected models when saved. Review and save the rules again if the roster changes.
 - Use **Jobs** to inspect runs, the approval queue, manual requests and schedules. Choose a saved working chat in the same project for command output. Host-side polls and webhooks run even when the client closes. Review the host prerequisites before launching a job.
 
 ### Settle work
 
-Open **Settle** in a channel. Link extra chats or include native subfolders to review multiple branches together. Check the selected chats, worktree count and configured project action before confirming. Settlement and file deletion have separate outcomes. Check the action output on the host.
+Open **Settle** in a channel. Link extra chats or include native subfolders to review multiple branches together. Check the selected chats, worktree count and configured project action before confirming. Discode checks the project action again before each settlement and stops the batch if the client detects a change. Settlement and file deletion have separate outcomes. Check the action output on the host.
 
 For [worktree cleanup](../discode/cleanup/README.md), preview the project first. Choose named ignored outputs at any depth or carefully review the broader repository `.gitignore` policy. Keep checkout and branch selected to reclaim build space while retaining local work. Removal of clean checkouts and merged local branches requires separate opt-ins. Reopening a chat cannot restore deleted files.
 
