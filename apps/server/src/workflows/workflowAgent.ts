@@ -53,7 +53,11 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly model?: AgentModel;
   readonly project?: string;
   readonly environment?: string;
-  readonly thread?: AgentThread & { readonly reopen?: boolean };
+  readonly thread?: AgentThread & {
+    readonly reopen?: boolean;
+    /** Change the mode only on a local thread created by this same workflow step. */
+    readonly runtimeMode?: AgentLaunch["runtimeMode"];
+  };
   /**
    * The issue this job is about. Its thread shows the issue, and the issue's page lists the
    * thread. Only for a thread on this server, not one in a linked `environment`.
@@ -90,7 +94,8 @@ const AGENT_OPTIONS = [
   "interactionMode",
 ];
 
-// What only shapes a new thread: a continued one keeps its project, machine, model and modes.
+// Launch settings belong only to new threads. An owned continuation can request
+// a mode change explicitly on the thread reference.
 const NEW_THREAD_OPTIONS = [
   "project",
   "environment",
@@ -292,6 +297,9 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         environment: thread === undefined ? options.environment : thread.environment,
         thread: thread?.threadId,
         ...(options.thread?.reopen ? { reopen: true } : {}),
+        ...(options.thread?.runtimeMode === undefined
+          ? {}
+          : { continuedRuntimeMode: options.thread.runtimeMode }),
         issue: options.issue,
       })
       .pipe(

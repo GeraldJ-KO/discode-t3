@@ -182,6 +182,7 @@ export const Ticket = Schema.Struct({
   revision: Schema.String,
   draft: Schema.optional(Schema.Boolean),
   manual: Schema.optional(Schema.Boolean),
+  automated: Schema.optional(Schema.Boolean),
   followUp: Schema.optional(Schema.Boolean),
   baseRef: Schema.optional(Schema.String),
   scope: Schema.String,
@@ -216,11 +217,12 @@ interface Inbox {
   selectors: string;
   worker: Parameters<typeof T3.start<Ticket>>[0];
   list: (id?: string, manual?: boolean, includeFollowUps?: boolean) => Promise<{ scope: string; tickets: Ticket[]; openIds?: ReadonlySet<string> }>;
+  settleClosed?: (openIds: ReadonlySet<string>, target?: string) => Parameters<typeof T3.step<number, number, unknown>>[2];
 }
 
 // One writer per inbox. A webhook, a tick and a manual request all read fresh
 // provider state inside the same serialized step, including after a retry.
-export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox) {
+export function inbox({ provider, pollMinutes, selectors, worker, list, settleClosed }: Inbox) {
   // Listing is a read-only manual request, so browsing the backlog does
   // not reset its baseline or start jobs. Keep detail out of the live feed.
   T3.workflow(
@@ -270,9 +272,16 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
         return yield* T3.stop("Manual review requires a single pull request.");
       }
       if (input.force && !target) return yield* T3.stop("Force requires a single item.");
+      // Older hosts omit skipped runs and don't expose the scheduler's next deadline.
+      if (provider === "github" && input.scheduledAt && pollMinutes && !target && !input.webhook) {
+        const due = Date.parse(input.scheduledAt);
+        if (Number.isFinite(due)) yield* T3.tags(["next-poll-" + (due + pollMinutes * 60_000)]);
+      }
       const result = yield* T3.step(
         "sync",
-        { returns: Schema.Struct({ eligible: Schema.Number, started: Schema.Array(Schema.String) }) },
+        { returns: Schema.Struct({
+          eligible: Schema.Number, started: Schema.Array(Schema.String), settled: Schema.optional(Schema.Int),
+        }) },
         Effect.gen(function* () {
           const { scope, tickets: candidates, openIds } = yield* Effect.tryPromise(() => list(target, input.manual, true));
           const store = T3.store.entry(`${workflowName("discode")}/${provider}/${scope}`, Snapshot);
@@ -284,8 +293,6 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
             const replacement = target && prior.items[target]?.runId;
             return { eligible: tickets.length, started: replacement ? [replacement] : [] };
           }
-          // Broadening the project's filters must not launch a preexisting
-          // backlog. Baseline new matches, but retain changes to known PRs.
           const previousSelectors = prior?.selectors ?? '[""]';
           const rebaseline = previousSelectors !== selectors;
           const items = { ...prior?.items };
@@ -294,11 +301,12 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
           for (const [id, old] of Object.entries(items)) {
             if (target && id !== target) continue;
             const ticket = current.get(id);
-            if (ticket && old.runId && !input.force && provider === "github" &&
-                (repeat || !sameRevision(ticket, old))) {
-              const runs = yield* T3.runs({ workflow: worker, subject: ticket.url });
+            const missing = openIds && !openIds.has(id);
+            if (old.runId && provider === "github" &&
+                (missing || (ticket && !input.force && (repeat || !sameRevision(ticket, old))))) {
+              const runs = yield* T3.runs({ workflow: worker, keyPrefix: `${scope}/${id}/` });
               const active = runs.find(r => r.id === old.runId && (r.status === "running" || r.status === "waiting"));
-              if (active && sameRevision(ticket, old)) {
+              if (ticket && active && sameRevision(ticket, old)) {
                 started.push(old.runId);
                 continue;
               }
@@ -324,30 +332,38 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
             const { id, revision, url } = ticket;
             const route = ticket.route ?? "";
             const snapshot = { revision, route, baseRef: ticket.baseRef, manual: ticket.manual, ...(ticket.draft ? { draft: true } : {}) };
-            if (items[id]?.runId || (items[id] && !target)) continue;
-            const known = prior?.items[id];
-            if (!target && !known?.runId && (!prior?.initialized ||
-                (rebaseline && (!known || (known.route ?? "") !== route)))) {
-              items[id] = { ...snapshot, runId: null };
-              continue;
+            if (items[id]?.runId) continue;
+            // Older GitHub polls recorded matching PRs with no review run. Only
+            // Wrike should leave an existing backlog untouched until it changes.
+            if (provider === "wrike" && !target) {
+              if (items[id]) continue;
+              const known = prior?.items[id];
+              if (!known?.runId && (!prior?.initialized ||
+                  (rebaseline && (!known || (known.route ?? "") !== route)))) {
+                items[id] = { ...snapshot, runId: null };
+                continue;
+              }
             }
             // A crash after start but before saving the snapshot repeats the
             // same key. A later reopening or reassignment gets a new one.
             const epoch = input.force || repeat ? `force-${run.id}` : (prior?.scan ?? "initial");
-            const { runId } = yield* T3.start(worker, ticket, {
+            const automated = provider === "github" && (input.scheduledAt || input.webhook);
+            const { runId } = yield* T3.start(worker, automated ? { ...ticket, automated: true } : ticket, {
               key: `${scope}/${id}/${revision}/${epoch}`,
               subject: url,
             });
             items[id] = { ...snapshot, runId };
             started.push(runId);
           }
+          const settled = openIds && settleClosed ? yield* settleClosed(openIds, target) : 0;
           yield* store.set({
             scan: run.id, initialized: !target || !!prior?.initialized, items,
             selectors: target ? previousSelectors : selectors,
           });
-          return { eligible: current.size, started };
+          return { eligible: current.size, started, ...(settled ? { settled } : {}) };
         }),
       );
+      if (result.settled) return result;
       if ((input.scheduledAt || input.webhook) && !result.started.length) {
         return yield* T3.skip("No new work");
       }

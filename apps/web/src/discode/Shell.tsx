@@ -8,7 +8,9 @@ import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { Button } from "../components/ui/button";
-import { PullRequestRowAction } from "../components/pullRequest/PullRequestRowAction";
+import { PullRequestListStatus, PullRequestRowAction } from "../components/pullRequest/PullRequestRowAction";
+import { ReviewBadge, ReviewSchedules } from "./ReviewStatus";
+import { ReviewChannelSync } from "./ReviewChannelSync";
 import type { EnvironmentPullRequestEntry } from "@t3tools/client-runtime/pull-request-list-merge";
 import { useLocation } from "@tanstack/react-router";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog";
@@ -35,6 +37,7 @@ const titles = {
   settings: "Integrations & cleanup", history: "Conversation history",
 };
 type Panel = keyof typeof titles;
+const renderReviewSchedules = (scope: ComponentProps<typeof ReviewSchedules>) => <ReviewSchedules {...scope} />;
 type Scope = { environmentId?: EnvironmentId; projectId?: ProjectId; roomId?: string; filter?: string; cleanup?: boolean };
 
 export default function DiscodeShell(props: Pick<ComponentProps<typeof Sidebar>, "routeReveal">) {
@@ -50,9 +53,12 @@ export function DiscodeWorkspace({ children }: { children: ReactNode }) {
   const [review, setReview] = useState<EnvironmentPullRequestEntry | null>(null);
   const reviewAction = (entry: EnvironmentPullRequestEntry) =>
     entry.host.toLowerCase() === "github.com" && entry.state === "open"
-      ? <Button size="xs" variant="outline" disabled={!!review} onClick={() => setReview(entry)}>
+      ? <div className="flex shrink-0 flex-col items-end gap-0.5 px-1">
+        <ReviewBadge entry={entry} />
+        <Button size="xs" variant="outline" disabled={!!review} onClick={() => setReview(entry)}>
           {review === entry ? gt`Starting…` : gt`Review`}
         </Button>
+        </div>
       : null;
   const channel = useActiveChannel();
   const [agents] = useAgents();
@@ -107,12 +113,15 @@ export function DiscodeWorkspace({ children }: { children: ReactNode }) {
   }, [channel, thread, draft, defaultProjectRef]);
   const identity = JSON.stringify([scope.environmentId, scope.projectId, scope.roomId]);
   return <>
+    {!native && <ReviewChannelSync manual={review} />}
     <NamedModels value={agents.map(agent => ({ ...agent, description: agentConfigLabel(agent) }))}>
     {channel ? <Suspense fallback={<div>Opening channel…</div>}>
       <Team key={JSON.stringify([channel.ref.environmentId, channel.ref.projectId, channel.roomId, channel.roomId ? "" : channel.view, channel.roomId ? "" : channel.name])} target={channel}>{children}</Team>
     </Suspense> : (
       <ThreadPanelSlot value={standaloneRef ? {content: null, detailsOpen: !!details, toggleDetails} : null}>
-        <PullRequestRowAction value={native ? null : reviewAction}>{children}</PullRequestRowAction>
+        <PullRequestListStatus value={native ? null : renderReviewSchedules}>
+          <PullRequestRowAction value={native ? null : reviewAction}>{children}</PullRequestRowAction>
+        </PullRequestListStatus>
       </ThreadPanelSlot>
     )}
     </NamedModels>

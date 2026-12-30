@@ -93,6 +93,8 @@ export interface PullRequestProviderFailure {
 }
 
 export interface ProviderChangeRequest {
+  readonly headSha?: string | null;
+  readonly canMergeNow?: boolean;
   readonly stack?: PullRequestStackMembership;
   readonly number: number;
   readonly title: string;
@@ -280,7 +282,6 @@ export interface ProviderChangeRequestStat {
 
 export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly maintainerCanModify?: boolean;
-  readonly headSha?: string | null;
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;

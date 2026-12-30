@@ -2549,6 +2549,12 @@ it.effect(
           const workflows = yield* Workflows.Workflows;
           // The first look only notes when it is next due.
           yield* workflows.sweep;
+          const nextNightly = workflows.watch.pipe(
+            Stream.runHead,
+            Effect.map((frame) => Option.getOrThrow(frame).nextRuns?.nightly),
+          );
+          const firstDue = yield* nextNightly;
+          assert.ok(firstDue);
           assert.deepStrictEqual(yield* nightly(workflows), []);
           // A start that fails is tried again, not passed over for the next time it is due.
           ticks.refused = true;
@@ -2561,6 +2567,8 @@ it.effect(
           const [run] = yield* nightly(workflows);
           assert.equal((yield* nightly(workflows)).length, 1);
           const done = yield* workflows.waitFor(run!.runId, status("completed"));
+          assert.equal(done.result, firstDue);
+          assert.notEqual(yield* nextNightly, firstDue);
           assert.match(String(done.result), /^1970-01-01T01:/);
         }),
       );

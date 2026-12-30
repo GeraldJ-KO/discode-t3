@@ -17,6 +17,47 @@ export interface EnvironmentPullRequestEntry extends PullRequestListEntry {
   readonly environmentId: EnvironmentId;
 }
 
+type ViewerRow = Pick<PullRequestListEntry, "viewer" | "host" | "author"> & {
+  readonly environmentId?: string;
+};
+
+export function pullRequestEntryViewer(
+  entry: ViewerRow,
+  viewers: PullRequestListResult["viewers"],
+) {
+  const key = `${entry.environmentId ?? ""} ${entry.host}`;
+  return (entry.viewer ?? viewers[key] ?? viewers[entry.host])?.trim().toLowerCase() || null;
+}
+
+export function isAuthoredByViewer(
+  entry: ViewerRow,
+  viewers: PullRequestListResult["viewers"] = {},
+) {
+  const viewer = pullRequestEntryViewer(entry, viewers);
+  return viewer !== null && entry.author?.login.trim().toLowerCase() === viewer;
+}
+
+export function pullRequestSections<Entry extends Pick<PullRequestListEntry, "state" | "isDraft">>(
+  authored: readonly Entry[],
+  requested: readonly Entry[],
+  others: readonly Entry[],
+) {
+  const drafts: Entry[] = [];
+  const ready = (entry: Entry) => {
+    if (entry.state !== "open" || !entry.isDraft) return true;
+    drafts.push(entry);
+    return false;
+  };
+  return (
+    [
+      { key: "authored", entries: authored },
+      { key: "reviewRequested", entries: requested.filter(ready) },
+      { key: "others", entries: others.filter(ready) },
+      { key: "drafts", entries: drafts },
+    ] as const
+  ).filter((group) => group.entries.length > 0);
+}
+
 export interface EnvironmentPullRequestError extends PullRequestListProjectError {
   readonly environmentId: EnvironmentId;
 }

@@ -30,7 +30,14 @@ import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
 import { channelKey, channelRef, chooseAction, useChatMenu, type Channel } from "../channelActions";
 import { publishChannel } from "../channelSync";
-import { openChannel, selectChat, useChannelDirectory, type ChannelTarget, type ChannelView } from "../directory";
+import { ChatSignal } from "../WorkingIndicator";
+import {
+  openChannel,
+  selectChat,
+  useChannelDirectory,
+  type ChannelTarget,
+  type ChannelView,
+} from "../directory";
 import { folderPath } from "./folders";
 import { draggedChat, endChatDrag } from "./chatDrag";
 import { useChannelChatOrder, useSidebarOrder } from "./useSidebarOrder";
@@ -302,6 +309,9 @@ export function RoomList({
                   type="button"
                   className="dc-room-name"
                   title={room.name}
+                  aria-label={
+                    collapsedSignal?.state ? room.name + " · " + collapsedSignal.state : undefined
+                  }
                   onClick={() => {
                     if (!open) toggle(room.id);
                     launch("conversation", room);
@@ -309,9 +319,7 @@ export function RoomList({
                 >
                   <HashIcon size={16} />
                   <span dir="auto">{room.name}</span>
-                  {collapsedSignal?.state && (
-                    <i className="dc-signal" data-status={collapsedSignal.state} />
-                  )}
+                  {collapsedSignal?.state && <ChatSignal state={collapsedSignal.state} />}
                 </button>
                 <button
                   type="button"
@@ -437,7 +445,7 @@ function RoomChats({
         >
           <MessageSquareIcon size={13} />
           <span dir="auto">{title}</span>
-          {status?.state && <i className="dc-signal" data-status={status.state} />}
+          {status?.state && <ChatSignal state={status.state} />}
         </button>
         {id && (
           <button

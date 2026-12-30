@@ -1,4 +1,4 @@
-import { roomChats } from "@t3tools/client-runtime/discode";
+import { roomChats, unlinkChannelThread } from "@t3tools/client-runtime/discode";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
@@ -145,7 +145,7 @@ export default function Settlement({ project, roomId, room, save, threads, runs,
           tell(result._tag === "Success" ? "Reopened " + t.title : "Could not reopen " + t.title);
         }}>Reopen</button> : blocked(t) && <small>Active or awaiting input</small>}
         {!implicit(t) && <button className="dc-subtle" disabled={disabled}
-          onClick={() => void save({ ...room, linked: (room.linked ?? []).filter(v => v !== t.id) })}>Unlink</button>}
+          onClick={() => void save(unlinkChannelThread(room, t))}>Unlink</button>}
       </div>;
     })}
     <button className="dc-primary" disabled={disabled || !selection.length} onClick={() => void settle()}>

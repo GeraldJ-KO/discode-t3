@@ -14,6 +14,7 @@ import { useProjects, useQuietThreadShell } from "../state/entities";
 import { configFrom, projectSuffix, workflowFile } from "./workflowBundle";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
+import { JobStatus } from "./WorkingIndicator";
 
 interface Target {
   environmentId?: EnvironmentId | undefined;
@@ -152,7 +153,9 @@ function HostJobs({ id, label, close, initialFilter, projectId, roomId }: Target
                   <span className="dc-fill"><strong>{run.title || run.workflow}</strong>
                     <small>{run.workflow.split("--")[0]} · {new Date(run.updatedAt).toLocaleString()}</small>
                     {run.detail && <small>{run.detail}</small>}</span>
-                  <span className="dc-status">{needsInput.has(run.runId) ? "Review decision" : run.status}</span>
+                  <span className="dc-status">
+                    {needsInput.has(run.runId) ? "Review decision" : <JobStatus run={run} />}
+                  </span>
                 </button>
                 {channel && project && <button className="dc-subtle" onClick={() => {
                   close(); openChannel({ environmentId: id, projectId: project.id }, channel); }}>Open linked channel</button>}

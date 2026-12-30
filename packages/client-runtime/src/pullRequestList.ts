@@ -427,6 +427,9 @@ export function pullRequestListRowsAreEqual(
       previous.state === next.state &&
       previous.visibility === next.visibility &&
       previous.isDraft === next.isDraft &&
+      previous.headSha === next.headSha &&
+      previous.viewer === next.viewer &&
+      previous.canMergeNow === next.canMergeNow &&
       previous.mergeability === next.mergeability &&
       previous.baseBranch === next.baseBranch &&
       previous.updatedAt === next.updatedAt &&

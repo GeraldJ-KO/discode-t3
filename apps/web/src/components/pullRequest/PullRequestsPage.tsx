@@ -41,7 +41,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { ArrowDownUpIcon, LayersIcon, Plug2Icon } from "lucide-react";
 import { T, useGT, useMessages } from "gt-react";
 
-import { useEffect, useEffectEvent, useRef, useState, type ComponentProps } from "react";
+import { use, useEffect, useEffectEvent, useRef, useState, type ComponentProps } from "react";
 
 import {
   collectPullRequestListFacets,
@@ -103,6 +103,7 @@ import { pullRequestGroups, pullRequestListEntryId } from "./pullRequestListGrou
 import { PullRequestListEmptyState } from "./PullRequestListEmptyState";
 import { PullRequestListGhost } from "./PullRequestGhosts";
 import { type PullRequestRowTarget } from "./PullRequestRow";
+import { PullRequestListStatus } from "./PullRequestRowAction";
 import { PullRequestsUnavailableState } from "./PullRequestsUnavailableState";
 import { RightPanelTabs, type RightPanelTabsHandle } from "../RightPanelTabs";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
@@ -1365,8 +1366,17 @@ export function PullRequestsPage() {
     shownCount === 0 &&
     typedQuery.length === 0 &&
     (!querySettled || (showingCarried && listQuery.isPending));
+  const renderListStatus = use(PullRequestListStatus);
   const listBody = (
     <>
+      {search.state === "open" &&
+        pullRequestsSupported &&
+        renderListStatus?.({
+          project: scopedProject
+            ? { environmentId: scopedProject.environmentId, projectId: scopedProject.id }
+            : null,
+          entries: shownEntries,
+        })}
       {!capabilityKnown ? (
         <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
       ) : !pullRequestsSupported ? (

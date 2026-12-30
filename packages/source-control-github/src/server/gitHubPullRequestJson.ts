@@ -422,6 +422,8 @@ export function buildReviewSubmission(input: {
 }
 
 export interface GitHubPullRequestListItem {
+  readonly headSha?: string | null;
+  readonly canMergeNow?: boolean;
   readonly nodeId?: string;
   readonly stack?: PullRequestStackMembership;
   readonly number: number;
@@ -448,7 +450,6 @@ export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
   readonly isCrossRepository?: boolean;
   readonly headRepositoryOwner: string | null;
   readonly headRepositoryNameWithOwner?: string | null;
-  readonly headSha?: string | null;
   readonly body: string;
   readonly changedFiles: number;
   readonly mergedAt: string | null;
@@ -1091,6 +1092,10 @@ function toRow(
   return {
     item: {
       nodeId: node.id,
+      ...(node.headRefOid ? { headSha: node.headRefOid } : {}),
+      ...(Exit.isSuccess(dotCom) && dotCom.value.mergeStateStatus
+        ? { canMergeNow: IMMEDIATELY_MERGEABLE.has(dotCom.value.mergeStateStatus) }
+        : {}),
       ...toListItem({
         ...node,
         latestReviews: verdictReviewsOf(node),

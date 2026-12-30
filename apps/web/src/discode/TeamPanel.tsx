@@ -1,10 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  threadRuntimeIsActive,
-  type EnvironmentProject,
-  type EnvironmentThreadShell,
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ArrowLeftIcon,
@@ -82,6 +82,19 @@ import Timeline from "./legacy/Timeline";
 import { TerminalTarget } from "./TerminalTarget";
 import { projectSuffix } from "./workflowBundle";
 import Workplans from "./Workplans";
+import { JobStatus, WorkingIndicator } from "./WorkingIndicator";
+
+function WorkingLabel({ thread, fallback }: { thread: EnvironmentThreadShell; fallback: string }) {
+  const gt = useGT();
+  const status = resolveThreadListRowStatus(thread);
+  if (status !== "working" && status !== "preparing") return fallback;
+  return (
+    <span className="inline-flex items-center gap-1 align-middle">
+      <WorkingIndicator />
+      {gt`Working`}
+    </span>
+  );
+}
 
 const nativeKey = (t: EnvironmentThreadShell) => (t.group ? "group-" + t.group.id : "chat-" + t.id);
 type SidePane =
@@ -561,7 +574,8 @@ function Room({
                           {thread.title || gt`New chat`}
                         </strong>
                         <small>
-                          {settled ? gt`Settled` : gt`Active`} · {thread.modelSelection.model}
+                          {settled ? gt`Settled` : <WorkingLabel thread={thread} fallback={gt`Active`} />}
+                          {" · "}{thread.modelSelection.model}
                         </small>
                       </span>
                     </button>
@@ -667,13 +681,13 @@ function Room({
                     </small>
                   )}
                   <small>
-                    {thread.archivedAt
-                      ? gt`Archived`
-                      : thread.hasPendingApprovals || thread.hasPendingUserInput
-                        ? gt`Needs input`
-                        : threadRuntimeIsActive(thread.runtime)
-                          ? gt`Working`
-                          : gt`Idle`}
+                    {thread.archivedAt ? (
+                      gt`Archived`
+                    ) : thread.hasPendingApprovals || thread.hasPendingUserInput ? (
+                      gt`Needs input`
+                    ) : (
+                      <WorkingLabel thread={thread} fallback={gt`Idle`} />
+                    )}
                   </small>
                 </span>
               </button>
@@ -738,7 +752,7 @@ function Room({
                       void navigate({ to: "/workflows", search: { env: id, run: r.runId } });
                     }}
                   >
-                    {r.title} · {r.status}
+                    {r.title} · <JobStatus run={r} />
                   </button>
                 ))}
               </div>

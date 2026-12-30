@@ -198,12 +198,13 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
               set({ ...draft, github: { ...github, pollMinutes: e.target.checked ? 1 : 0 } })}/>
             {gt`Automatic reviews`}
           </label>
+          <small>{gt`Scheduled and webhook reviews run with Full access. The agent can run commands on this host without asking for approval.`}</small>
           {github.pollMinutes > 0 && <>
             <label>{gt`Poll interval (minutes)`}
               <input type="number" min="1" max="10080" value={github.pollMinutes}
                 onChange={e => set({ ...draft, github: { ...github, pollMinutes: Math.max(1, Number(e.target.value)) } })}/>
             </label>
-            <small>{gt`The first poll records existing PRs. After that, matching PRs trigger reviews when opened, updated with new commits or switched between draft and ready.`}</small>
+            <small>{gt`The next poll starts reviews for matching PRs that have never been reviewed, including drafts. New commits, target branch changes and draft status changes trigger another review.`}</small>
           </>}
           <label className="dc-line">
             <input type="checkbox" checked={!!github.requireComment} onChange={e =>

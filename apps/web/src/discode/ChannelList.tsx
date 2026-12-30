@@ -24,6 +24,7 @@ import { Fragment, memo, useState, type MouseEvent } from "react";
 
 import { resolveThreadLastVisitedAt, useSnoozeWakeClock } from "../components/Sidebar.logic";
 import { ThreadGroupIcon } from "../components/ProjectFavicon";
+import { ChatSignal } from "./WorkingIndicator";
 import { openChannel } from "./directory";
 import { useChannelIndex } from "./roomState";
 import { startChatDrag, endChatDrag } from "./navigation/chatDrag";
@@ -104,7 +105,7 @@ const ChannelRow = memo(function ChannelRow(props: {
       >
         <Icon size={16} />
         <span dir="auto">{title}{props.showContext && context && <small>{context}</small>}</span>
-        {state && <i className="dc-signal" data-status={state} />}
+        {state && <ChatSignal state={state} />}
       </button>
       {props.canStartSubchat && <NewSubchat parent={thread} />}
       <button type="button" className="dc-icon dc-more" aria-label={gt`Thread actions`} onClick={showMenu}>

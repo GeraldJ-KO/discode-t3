@@ -2,6 +2,7 @@ import {
   pullRequestReviewPrompt,
   reviewAgents,
   reviewChannel,
+  reviewHeadKey,
   reviewThreadId,
   type ChannelPost,
 } from "@t3tools/client-runtime/discode";
@@ -18,6 +19,8 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { useGT } from "gt-react";
+import * as Schema from "effect/Schema";
+import { writeLocalStorageValue } from "../hooks/useLocalStorage";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { toastManager } from "../components/ui/toast";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
@@ -363,6 +366,9 @@ function StartReview({
       if (!(await link(threadId))) return fail(saveError);
       if (!(await send(post, agent, workspace, "#" + entry.number + " · " + entry.title)))
         return fail(delivery);
+      writeLocalStorageValue(reviewHeadKey(entry), entry.headSha ?? "", "", Schema.String, {
+        keepRejected: true,
+      });
       open(threadId);
     } catch {
       fail(gt`The environment request failed.`);

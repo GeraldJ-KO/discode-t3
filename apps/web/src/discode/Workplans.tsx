@@ -17,6 +17,7 @@ import { readSettlementPolicy, workingChatIdle } from "./threadSafety";
 import { useHostActions } from "./hostActions";
 import type { PlanItem, RoomData } from "./roomState";
 import { configFrom, projectSuffix, workflowFile } from "./workflowBundle";
+import { JobStatus } from "./WorkingIndicator";
 
 interface BoardProps {
   id: EnvironmentId;
@@ -243,7 +244,9 @@ function Card({ item, projectId, suffix, id, run, ready, close, save, edit, remo
       <span className="dc-fill"><strong>{item.title}</strong><small>
         {item.assignees.map(a => "@" + a.name).join(" · ") || "Project default"}
       </small></span>
-      <span className="dc-status">{closed || item.stage === "review" ? item.stage : current?.status ?? item.stage}</span>
+      <span className="dc-status">
+        {closed || item.stage === "review" || !current ? item.stage : <JobStatus run={current} />}
+      </span>
     </button>
     {expanded && <>
       <div className="dc-message">{item.brief}</div>

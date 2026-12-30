@@ -8,6 +8,7 @@ import {
 } from "@t3tools/client-runtime/pull-request-list-merge";
 import { toSortableTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { pullRequestMergeReadinessTier } from "@t3tools/client-runtime/thread-pull-requests";
+import { reviewStatusForViewer } from "@t3tools/client-runtime/discode";
 import { matchesPullRequestQuery } from "@t3tools/shared/pullRequestComposerTrigger";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -316,6 +317,38 @@ describe("sorting a large list", () => {
 describe("partitioning with the hosts' own priority reads", () => {
   const authoredRow = (number: number, updatedAt: string) =>
     entry({ number, updatedAt, author: { login: "Bilal", name: null, avatarUrl: null } });
+
+  it("keeps my drafts with my PRs and puts other drafts last across both list sources", () => {
+    const mine = { ...authoredRow(1, "2026-07-01T00:00:00Z"), isDraft: true };
+    const draft = entry({ number: 2, isDraft: true, viewerReviewRequested: true });
+    const ready = entry({ number: 3 });
+    const rows = [draft, ready, mine];
+    for (const groups of [
+      groupPullRequestsByInvolvement(rows, VIEWERS),
+      partitionPullRequestsWithPriority(rows, [mine], [draft]),
+    ]) {
+      expect(groups.map((group) => [group.key, group.entries.map((row) => row.number)])).toEqual([
+        ["authored", [1]],
+        ["others", [3]],
+        ["drafts", [2]],
+      ]);
+    }
+  });
+
+  it("only flags approval or merge actions available to the account reading the PR", () => {
+    const mine = entry({ number: 1, viewer: "OctoCat", checksState: "passing" });
+    const other = { ...mine, viewer: "Bilal" };
+    expect(reviewStatusForViewer(mine, "ready")).toBe("reviewed");
+    expect(reviewStatusForViewer(other, "ready")).toBe("ready");
+    const approved = { ...mine, reviewDecision: "approved" as const, canMergeNow: true };
+    expect(reviewStatusForViewer(approved, "unreviewed")).toBe("merge");
+    expect(reviewStatusForViewer({ ...approved, viewer: "Bilal" }, "approved")).toBe("approved");
+    expect(reviewStatusForViewer({ ...approved, canMergeNow: false }, "approved")).toBe("approved");
+    expect(reviewStatusForViewer({ ...approved, checksState: "pending" }, "approved")).toBe(
+      "approved",
+    );
+    expect(reviewStatusForViewer({ ...approved, isDraft: true }, "approved")).toBe("approved");
+  });
 
   it("gives authored precedence over review-requested and orders partitions by recency", () => {
     const both = authoredRow(1, "2026-07-01T00:00:00Z");

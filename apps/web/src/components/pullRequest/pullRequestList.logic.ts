@@ -27,6 +27,9 @@ import type { ThreadPullRequestSnapshot } from "@t3tools/contracts/threadPullReq
 import { isStalePullRequestReply } from "@t3tools/client-runtime/pull-request-reply";
 import {
   compareUpdateTimestamps,
+  isAuthoredByViewer,
+  pullRequestEntryViewer,
+  pullRequestSections,
   sortPullRequestsByRecency,
   type EnvironmentPullRequestEntry,
   type MergedPullRequestList,
@@ -40,7 +43,7 @@ export interface EnvironmentPullRequestStat extends PullRequestDiffStat {
   readonly environmentId: EnvironmentId;
 }
 
-export type PullRequestGroupKey = "reviewRequested" | "authored" | "others";
+export type PullRequestGroupKey = "reviewRequested" | "authored" | "others" | "drafts";
 
 export interface PullRequestGroup<Entry extends PullRequestListEntry = PullRequestListEntry> {
   readonly key: PullRequestGroupKey;
@@ -62,14 +65,28 @@ export type PullRequestViewers = PullRequestListResult["viewers"];
 
 type ScopedEntry = PullRequestListEntry & { readonly environmentId?: string };
 
-const pullRequestViewerKey = (entry: ScopedEntry): string =>
-  `${entry.environmentId ?? ""} ${entry.host}`;
+export { pullRequestEntryViewer };
 
 const GROUP_LABELS: Record<PullRequestGroupKey, string> = {
   reviewRequested: msg("Review requested"),
   authored: msg("Authored"),
   others: msg("Others"),
+  drafts: msg("Drafts"),
 };
+
+function labeledSections<Entry extends ScopedEntry>(
+  authored: readonly Entry[],
+  requested: readonly Entry[],
+  others: readonly Entry[],
+): ReadonlyArray<PullRequestGroup<Entry>> {
+  return pullRequestSections(authored, requested, others).map((group) => ({
+    ...group,
+    label:
+      group.key === "others" && group.entries.every((entry) => entry.state === "open")
+        ? msg("Ready for review")
+        : GROUP_LABELS[group.key],
+  }));
+}
 
 function normalize(value: string | null | undefined): string | null {
   const trimmed = value?.trim().toLowerCase() ?? "";
@@ -281,18 +298,6 @@ export function pullRequestLabelChoices(
   return [...loaded, ...added];
 }
 
-export function pullRequestEntryViewer(
-  entry: ScopedEntry,
-  viewers: PullRequestViewers,
-): string | null {
-  return normalize(entry.viewer ?? viewers[pullRequestViewerKey(entry)] ?? viewers[entry.host]);
-}
-
-function isAuthoredByViewer(entry: ScopedEntry, viewers: PullRequestViewers): boolean {
-  const viewer = pullRequestEntryViewer(entry, viewers);
-  return viewer !== null && normalize(entry.author?.login) === viewer;
-}
-
 export function filterPullRequestsByInvolvement<Entry extends ScopedEntry>(
   entries: ReadonlyArray<Entry>,
   viewers: PullRequestViewers,
@@ -351,23 +356,19 @@ export function groupPullRequestsByInvolvement<Entry extends ScopedEntry>(
   entries: ReadonlyArray<Entry>,
   viewers: PullRequestViewers,
 ): ReadonlyArray<PullRequestGroup<Entry>> {
-  const buckets: Record<PullRequestGroupKey, Entry[]> = {
-    reviewRequested: [],
-    authored: [],
-    others: [],
-  };
+  const authored: Entry[] = [];
+  const requested: Entry[] = [];
+  const others: Entry[] = [];
   for (const entry of entries) {
     if (isAuthoredByViewer(entry, viewers)) {
-      buckets.authored.push(entry);
+      authored.push(entry);
     } else if (entry.viewerReviewRequested) {
-      buckets.reviewRequested.push(entry);
+      requested.push(entry);
     } else {
-      buckets.others.push(entry);
+      others.push(entry);
     }
   }
-  return (["authored", "reviewRequested", "others"] as const)
-    .filter((key) => buckets[key].length > 0)
-    .map((key) => ({ key, label: GROUP_LABELS[key], entries: buckets[key] }));
+  return labeledSections(authored, requested, others);
 }
 
 export function pullRequestEntryKey(entry: ScopedEntry): string {
@@ -546,21 +547,11 @@ export function partitionPullRequestsWithPriority<Entry extends PullRequestListE
       others.push(entry);
     }
   }
-  return (
-    [
-      {
-        key: "authored",
-        entries: sortPullRequestsByRecency([...authoredByKey.values()]),
-      },
-      {
-        key: "reviewRequested",
-        entries: sortPullRequestsByRecency([...reviewByKey.values()]),
-      },
-      { key: "others", entries: others },
-    ] as const
-  )
-    .filter((group) => group.entries.length > 0)
-    .map((group) => ({ ...group, label: GROUP_LABELS[group.key] }));
+  return labeledSections(
+    sortPullRequestsByRecency([...authoredByKey.values()]),
+    sortPullRequestsByRecency([...reviewByKey.values()]),
+    others,
+  );
 }
 
 export type PullRequestDiffStats = ReadonlyMap<
@@ -798,7 +789,7 @@ export function sortPullRequestGroups<Entry extends PullRequestListEntry>(
   if (sort === "blocked") {
     if (searchText.trim().length > 0) return groups;
     const role = (key: PullRequestGroupKey) =>
-      key === "others" ? involvement : key === "authored" ? "authored" : "reviewing";
+      key === "authored" ? "authored" : key === "reviewRequested" ? "reviewing" : involvement;
     return groups.map((group) => {
       const groupRole = role(group.key);
       if (groupRole === "all") return group;

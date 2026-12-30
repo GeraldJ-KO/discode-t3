@@ -64,6 +64,7 @@ import { closeChannel, openChannel, useActiveChannel } from "./directory";
 import { SidebarTools } from "./navigation/SidebarTools";
 import { RoomList } from "./navigation/RoomList";
 import { ProjectRail } from "./navigation/ProjectRail";
+import { useReviewOverview } from "./reviewOverview";
 import { folderPath } from "./navigation/folders";
 import "./sidebar.css";
 import "./navigation/chat.css";
@@ -307,6 +308,7 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
   const missing = checkout && !members.some((member) =>
     member.environmentId === checkout.environmentId && member.id === checkout.projectId);
   const target = checkout && !missing && available(checkout) ? checkout : null;
+  const readyReviews = useReviewOverview(project && checkout && !missing && online.includes(checkout.environmentId) ? checkout : null);
   const selectedKey = project?.projectKey;
   const selectedHost = checkout?.environmentId;
   const selectedProject = checkout?.projectId;
@@ -426,6 +428,7 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
         </div>
         <div className="dc-body">
           <ProjectRail
+            readyReviews={readyReviews}
             groups={groups}
             selected={project}
             select={select}
@@ -499,6 +502,7 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
                 />
               )}
               <SidebarTools
+                readyCount={project && checkout ? readyReviews.get(scopedProjectKey(checkout))?.length ?? 0 : new Set([...readyReviews.values()].flat()).size}
                 general={[
                   { id: "agents", label: gt`Agents`, icon: BotIcon, onClick: () => openAgents(target?.environmentId) },
                   { id: "jobs", label: gt`Jobs`, icon: CalendarClockIcon, disabled: !!project && !target,

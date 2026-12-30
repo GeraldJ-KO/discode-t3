@@ -1,6 +1,5 @@
 import { reviewingProject } from "@t3tools/client-runtime/discode";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
-import { useEffect, useEffectEvent } from "react";
 import { useWorkflowEnvironmentIds } from "../../components/workflows/useWorkflowEnvironmentIds";
 import { useQuietThreadShells } from "../../state/entities";
 import { usePullRequestHostList } from "../../state/pullRequests";
@@ -20,7 +19,11 @@ import {
   MenuTrigger,
 } from "../../components/ui/menu";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useReviewSchedule } from "../ReviewStatus";
+import { WorkingIndicator } from "../WorkingIndicator";
+import { openPulls } from "../reviewOverview";
 
 type Tool = {
   id: string;
@@ -32,29 +35,37 @@ type Tool = {
   checkout?: ScopedProjectRef | null;
 };
 
-function PullRequestStatus({ checkout }: { checkout: ScopedProjectRef }) {
+function ReadyCount({ count }: { count: number }) {
   const gt = useGT();
-  const { environmentId, projectId } = checkout;
-  const list = usePullRequestHostList([
-    { environmentId, input: { state: "open", involvement: "all", limit: 99, projectId } },
-  ]);
-  const refresh = useEffectEvent(() => {
-    if (!document.hidden && !list.isPending) list.refresh();
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the host PR count while the sidebar is visible.
-  useEffect(() => {
-    const timer = window.setInterval(refresh, 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, []);
+  if (!count) return null;
+  const label = gt`Ready to approve or merge · ${{ count }}`;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span data-ready-count="" />}>
+        <span aria-hidden>{count}</span>
+        <span className="sr-only">{label}</span>
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+function PullRequestStatus({
+  checkout,
+  readyCount,
+}: {
+  checkout: ScopedProjectRef;
+  readyCount: number;
+}) {
+  const gt = useGT();
+  const { environmentId } = checkout;
+  const list = usePullRequestHostList([openPulls(checkout)]);
   const enabled = useWorkflowEnvironmentIds().includes(environmentId);
   const live = useEnvironmentQuery(
     enabled ? serverEnvironment.workflowsLive({ environmentId, input: {} }) : null,
   );
   const active = reviewingProject(checkout, useQuietThreadShells(), live.data?.runs ?? []);
+  useReviewSchedule(checkout, live.data);
   const count =
     list.data &&
     !list.error &&
@@ -63,13 +74,14 @@ function PullRequestStatus({ checkout }: { checkout: ScopedProjectRef }) {
       ? list.data.entries.length + (list.data.truncated ? "+" : "")
       : null;
   return (
-    <span className="ms-auto inline-flex items-center gap-2">
+    <span className="ms-auto inline-flex items-center gap-1.5">
       {active && (
-        <span className="inline-flex items-center gap-1 text-xs text-success" role="status">
-          <span aria-hidden className="size-1.5 rounded-full bg-current" />
+        <span className="inline-flex items-center gap-1 text-xs" role="status">
+          <WorkingIndicator />
           {gt`Reviewing`}
         </span>
       )}
+      <ReadyCount count={readyCount} />
       {count !== null && (
         <span className="rounded-full bg-white/10 px-1.5 text-xs tabular-nums">
           <span className="sr-only">{gt`Open pull requests`}</span>
@@ -83,7 +95,15 @@ function PullRequestStatus({ checkout }: { checkout: ScopedProjectRef }) {
 const HiddenTools = Schema.Array(Schema.String);
 const noHiddenTools: typeof HiddenTools.Type = [];
 
-export function SidebarTools({ general, developer }: { general: Tool[]; developer: Tool[] }) {
+export function SidebarTools({
+  general,
+  developer,
+  readyCount,
+}: {
+  general: Tool[];
+  developer: Tool[];
+  readyCount: number;
+}) {
   const gt = useGT();
   const [hidden, setHidden] = useLocalStorage("discode.hiddenTools.v1", noHiddenTools, HiddenTools);
   const [navigation, setNavigation] = useHiddenNavigationEntries();
@@ -132,14 +152,17 @@ export function SidebarTools({ general, developer }: { general: Tool[]; develope
           key={id}
           type="button"
           className={id === "integrations" ? "dc-tool dc-integrations" : "dc-tool"}
-          data-project-pulls={checkout ? "" : undefined}
+          data-project-pulls={checkout || (id === "pullRequests" && readyCount) ? "" : undefined}
           aria-current={current}
           disabled={disabled}
           onClick={onClick}
         >
           <Icon aria-hidden />
           {label}
-          {checkout && !disabled && <PullRequestStatus checkout={checkout} />}
+          {checkout && !disabled && (
+            <PullRequestStatus checkout={checkout} readyCount={readyCount} />
+          )}
+          {!checkout && id === "pullRequests" && <ReadyCount count={readyCount} />}
         </button>
       ))}
     </div>

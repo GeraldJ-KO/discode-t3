@@ -7,6 +7,7 @@ import {
   type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -52,6 +53,7 @@ const ISSUE_LINK_TIMEOUT = Duration.seconds(30);
 // A message refused before it was stored says why (such as its length), so the script can fix it.
 const isRejected = Schema.is(OrchestratorCommandRejectedError);
 const isLaunchError = Schema.is(ThreadLaunch.ThreadLaunchError);
+const isRuntimeMode = Schema.is(RuntimeMode);
 const refusalOf = (cause: unknown): string | undefined =>
   isRejected(cause)
     ? typeof cause.cause === "string"
@@ -164,6 +166,14 @@ const make = Effect.gen(function* () {
     start: Effect.fn("WorkflowAgentThreads.start")(function* (input) {
       const id = agentMessageId(input.key);
       const environment = elsewhere(input.environment);
+      if (
+        input.continuedRuntimeMode !== undefined &&
+        (environment !== undefined || !input.thread || !isRuntimeMode(input.continuedRuntimeMode))
+      ) {
+        return yield* new WorkflowAgentError({
+          reason: "Changing the runtime mode requires a local workflow thread and a valid mode.",
+        });
+      }
       if (environment !== undefined) return yield* linked.start(input, environment, id, here);
       const commandId = CommandId.make(id);
       const messageId = MessageId.make(id);
@@ -182,6 +192,16 @@ const make = Effect.gen(function* () {
           });
         }
         if (
+          input.continuedRuntimeMode !== undefined &&
+          (shell.workflowRun?.environmentId !== here ||
+            shell.workflowRun.workflow !== input.origin.workflow ||
+            shell.workflowRun.step !== input.origin.step)
+        ) {
+          return yield* new WorkflowAgentError({
+            reason: "A workflow step can change the runtime mode only on a thread it created.",
+          });
+        }
+        if (
           input.reopen &&
           shell.archivedAt !== null &&
           shell.workflowRun?.workflow === input.origin.workflow
@@ -193,6 +213,19 @@ const make = Effect.gen(function* () {
               threadId,
             })
             .pipe(Effect.mapError(failed("Could not reopen the workflow thread")));
+        }
+        if (
+          input.continuedRuntimeMode !== undefined &&
+          shell.runtimeMode !== input.continuedRuntimeMode
+        ) {
+          yield* threads
+            .dispatch({
+              type: "thread.runtime-mode.set",
+              commandId: CommandId.make(id + ":runtime-mode"),
+              threadId,
+              runtimeMode: input.continuedRuntimeMode,
+            })
+            .pipe(Effect.mapError(failed("Could not change the workflow thread's runtime mode")));
         }
         const sent = yield* threads
           .sendToThread({

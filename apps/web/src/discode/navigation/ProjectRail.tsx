@@ -13,9 +13,11 @@ import { useUiStateStore } from "../../uiStateStore";
 import { channelKey, type Channel } from "../channelActions";
 import { useDelegatedUnderParent } from "../../state/entities";
 import { useChannelIndex } from "../roomState";
+import { WorkingIndicator } from "../WorkingIndicator";
 import { useSidebarOrder } from "./useSidebarOrder";
 
 export function ProjectRail(props: {
+  readyReviews: ReadonlyMap<string, readonly string[]>;
   groups: readonly SidebarProjectSnapshot[];
   selected: SidebarProjectSnapshot | null;
   select: (group: SidebarProjectSnapshot | null) => void;
@@ -65,12 +67,14 @@ export function ProjectRail(props: {
         let running = 0;
         const unread: string[] = [];
         const requests: string[] = [];
+        const ready = new Set<string>();
         for (const member of group.memberProjects) {
           if (member.archivedAt) continue;
           const key = scopedProjectKey({
             environmentId: member.environmentId,
             projectId: member.id,
           });
+          for (const url of props.readyReviews.get(key) ?? []) ready.add(url);
           const stats = activity.get(key);
           if (!stats) continue;
           running += stats.running;
@@ -84,9 +88,11 @@ export function ProjectRail(props: {
         const count = unread.length;
         const needsAttention = requests.length > 0;
         const offline = group.memberProjectRefs.every((ref) => !online.includes(ref.environmentId));
+        const working = !offline && running > 0;
         const tooltip = [
           group.displayName,
           offline && gt`Offline`,
+          ready.size && gt`Ready to approve or merge · ${{ count: ready.size }}`,
           running && gt`Running · ${{ count: running }}`,
           count && gt`Unread · ${{ count }}`,
           ...unread.slice(0, 5),
@@ -121,7 +127,14 @@ export function ProjectRail(props: {
               className="size-6"
               defer
             />
-            {group.pinned && <PinIcon className="dc-pin" />}
+            {group.pinned && !(working && needsAttention && count > 0) && (
+              <PinIcon className="dc-pin" />
+            )}
+            {ready.size > 0 && (
+              <span data-ready-count="" aria-hidden="true">
+                {ready.size > 99 ? "99+" : ready.size}
+              </span>
+            )}
             {needsAttention && (
               <span className="dc-attention" aria-hidden="true">
                 !
@@ -131,9 +144,10 @@ export function ProjectRail(props: {
               <span className="dc-activity-count" aria-hidden="true">
                 {count > 99 ? "99+" : count}
               </span>
-            ) : !needsAttention && (offline || running) ? (
+            ) : !needsAttention && offline ? (
               <i className="dc-project-state" />
             ) : null}
+            {working && <WorkingIndicator />}
           </button>
         );
       })}

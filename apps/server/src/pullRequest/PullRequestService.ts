@@ -1813,6 +1813,8 @@ const make = Effect.gen(function* () {
       url: input.item.url,
       author: input.item.author,
       headBranch: input.item.headBranch,
+      ...(input.item.headSha ? { headSha: input.item.headSha } : {}),
+      ...(input.item.canMergeNow === undefined ? {} : { canMergeNow: input.item.canMergeNow }),
       baseBranch: input.item.baseBranch,
       state: input.item.state,
       isDraft: input.item.isDraft,

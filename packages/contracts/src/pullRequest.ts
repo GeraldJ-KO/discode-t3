@@ -372,6 +372,8 @@ export const PullRequestVisibility = Schema.Literals(["public", "private"]);
 export type PullRequestVisibility = typeof PullRequestVisibility.Type;
 
 export const PullRequestListEntry = Schema.Struct({
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  canMergeNow: Schema.optional(Schema.Boolean),
   stack: Schema.optional(PullRequestStackMembership),
   /**
    * The login this row was read as, which is what "authored" compares its author with. Absent

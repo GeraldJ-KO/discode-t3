@@ -5218,7 +5218,8 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
                 }
               : {}),
             modelSelection,
-            runtimeMode: "full-access",
+            runtimeMode:
+              kind === "reopened" || kind === "continued" ? "approval-required" : "full-access",
             interactionMode: "default",
             branch: null,
             worktreePath: null,
@@ -5234,6 +5235,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
         const step = {
           key: `${runId}/step/0`,
           reopen: kind === "reopened",
+          ...(kind === "reopened" ? { continuedRuntimeMode: "full-access" as const } : {}),
           origin: { runId, workflow: "resend", step: "step" },
           title: "Step",
           prompt: "Do the step.",
@@ -5252,10 +5254,33 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
           input: {},
         });
         yield* store.stepStarted(runId, "step", "agent", agentMessageId(step.key));
+        if (kind === "continued" || kind === "reopened") {
+          const denied = yield* agents
+            .start({
+              ...step,
+              origin: { ...step.origin, workflow: "unrelated" },
+              continuedRuntimeMode: "full-access",
+            })
+            .pipe(Effect.flip);
+          assert.match(denied.reason, /only on a thread it created/);
+          assert.equal(
+            (yield* orchestrator.getThreadShell(continuedThreadId))?.runtimeMode,
+            "approval-required",
+          );
+        }
         const turn = yield* agents.start(step);
         if (kind === "reopened") {
           assert.equal(turn.threadId, continuedThreadId);
           assert.equal((yield* orchestrator.getThreadShell(continuedThreadId))?.archivedAt, null);
+          assert.equal(
+            (yield* orchestrator.getThreadShell(continuedThreadId))?.runtimeMode,
+            "full-access",
+          );
+        } else if (kind === "continued") {
+          assert.equal(
+            (yield* orchestrator.getThreadShell(continuedThreadId))?.runtimeMode,
+            "approval-required",
+          );
         }
         if (recorded) yield* store.stepThread(runId, "step", turn.threadId, null, turn.turnId);
         if (cancelled) yield* store.runEnded(runId, "cancelled", null, null);

@@ -249,6 +249,11 @@ describe("pull request list decoding", () => {
         listJson([
           {
             reviewDecision: null,
+            headRefOid: "c0ffee",
+            mergeStateStatus: "BLOCKED",
+            statusCheckRollup: { state: "SUCCESS" },
+            stack: null,
+            stackEntry: null,
             latestReviews: [{ author: user("macroscopeapp"), state: "APPROVED" }],
           },
           {
@@ -283,6 +288,8 @@ describe("pull request list decoding", () => {
         ]),
       ),
     );
+    expect(batch.items[0]?.headSha).toBe("c0ffee");
+    expect(batch.items[0]?.canMergeNow).toBe(false);
     expect(batch.items.map((entry) => entry.reviewDecision)).toEqual([
       "approved",
       "changes-requested",

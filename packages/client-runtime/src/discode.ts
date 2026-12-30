@@ -1,8 +1,11 @@
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { PullRequestListEntry, PullRequestSummary } from "@t3tools/contracts/pullRequest";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Schema from "effect/Schema";
+import * as DateTime from "effect/DateTime";
 import { scopedProjectKey, scopedThreadKey, scopeThreadRef } from "./environment/scoped.ts";
+import { isAuthoredByViewer } from "./pullRequestListMerge.ts";
 import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./state/models.ts";
 import { filterVisibleThreadListThreads } from "./state/threadList.ts";
@@ -136,6 +139,7 @@ export const Room = Schema.Struct({
   name: Schema.optional(Schema.String),
   archived: Schema.optional(Schema.Boolean),
   linked: Schema.optional(Schema.Array(ThreadId)),
+  unlinkedReviews: Schema.optional(Schema.Array(ThreadId)),
   items: Schema.Array(Item),
   chats: Schema.optional(Schema.Array(Chat)),
 });
@@ -322,6 +326,91 @@ export const projectSuffix = (id: string) =>
   "--" +
   Array.from(new TextEncoder().encode(id), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+export type ReviewRouteRun = Pick<WorkflowRun, "workflow" | "runId" | "tags">;
+
+export function reviewThreadsByProject(threads: readonly EnvironmentThreadShell[]) {
+  const projects = new Map<string, EnvironmentThreadShell[]>();
+  for (const thread of threads) {
+    const origin = thread.workflowRun;
+    if (
+      !origin ||
+      origin.environmentId !== thread.environmentId ||
+      !/^review(?:-\d+)?$/.test(origin.step) ||
+      origin.workflow !== "discode-github-review" + projectSuffix(thread.projectId) ||
+      thread.archivedAt ||
+      thread.deletedAt ||
+      thread.handoff
+    )
+      continue;
+    const key = scopedProjectKey(thread);
+    const rows = projects.get(key) ?? [];
+    rows.push(thread);
+    projects.set(key, rows);
+  }
+  return projects;
+}
+
+export function unlinkedReviewThreads(
+  rooms: Readonly<Record<string, RoomData>>,
+  threads: readonly EnvironmentThreadShell[],
+) {
+  const contains = channelMembership(rooms);
+  const excluded = new Set(Object.values(rooms).flatMap((room) => room.unlinkedReviews ?? []));
+  return threads.filter((thread) => !contains(thread) && !excluded.has(thread.id));
+}
+
+export function reviewChannelUpdate(
+  rooms: Readonly<Record<string, RoomData>>,
+  unlinked: readonly EnvironmentThreadShell[],
+  runs: readonly ReviewRouteRun[],
+) {
+  const byRun = new Map<string, ReviewRouteRun>();
+  const byChat = new Map<string, ReviewRouteRun>();
+  for (const run of runs) {
+    if (byRun.has(run.runId)) continue;
+    byRun.set(run.runId, run);
+    if (!run.workflow.startsWith("discode-github-review--")) continue;
+    for (const tag of run.tags ?? []) {
+      if (tag.startsWith("chat-") && !byChat.has(tag.slice(5))) byChat.set(tag.slice(5), run);
+    }
+  }
+  let missing: string | undefined;
+  let update: { id: string; room: RoomData; linked: ThreadId[] } | undefined;
+  for (const thread of unlinked) {
+    // The first agent step has a thread before the workflow can tag it. Follow-ups
+    // reuse that thread and keep its original workflowRun.
+    const origin = thread.workflowRun;
+    if (!origin) continue;
+    const tagged = byChat.get(thread.id);
+    const run = tagged?.workflow === origin.workflow ? tagged : byRun.get(origin.runId);
+    if (!run) {
+      missing ??= origin.runId;
+      continue;
+    }
+    if (run.workflow !== origin.workflow) continue;
+    const roomId = run.tags?.find((tag) => tag.startsWith("room-"))?.slice(5);
+    const destination = reviewChannel(rooms, roomId);
+    if (!destination?.id) continue;
+    update ??= {
+      id: destination.id,
+      room: destination.room,
+      linked: [...(destination.room.linked ?? [])],
+    };
+    if (update.id === destination.id) update.linked.push(thread.id);
+  }
+  return { update, missing };
+}
+
+export function unlinkChannelThread(room: RoomData, thread: EnvironmentThreadShell): RoomData {
+  return {
+    ...room,
+    linked: (room.linked ?? []).filter((id) => id !== thread.id),
+    ...(thread.workflowRun
+      ? { unlinkedReviews: [...(room.unlinkedReviews ?? []), thread.id] }
+      : {}),
+  };
+}
+
 export function reviewThreadId(pr: { projectId: string; repository: string; number: number }) {
   return ThreadId.make(
     "discode-review" +
@@ -330,6 +419,225 @@ export function reviewThreadId(pr: { projectId: string; repository: string; numb
       pr.repository.toLowerCase().replace("/", ":") +
       "-" +
       pr.number,
+  );
+}
+
+type ReviewEntry = {
+  projectId: string;
+  url: string;
+  headSha?: string | undefined;
+  observedAt?: number | undefined;
+  reviewDecision?: string | null | undefined;
+  state?: string | undefined;
+};
+type ReviewRun = Pick<
+  WorkflowRun,
+  "workflow" | "status" | "subject" | "result" | "tags" | "progress" | "startedAt" | "runId"
+>;
+
+export function reviewHeadKey(
+  entry: Parameters<typeof reviewThreadId>[0] & { environmentId: string },
+) {
+  return "discode:review-head:" + entry.environmentId + ":" + reviewThreadId(entry);
+}
+
+export function reviewChatNumber(thread: EnvironmentThreadShell) {
+  const match = /^(?:.+ · )?Review #(\d+) · |^#(\d+) - (?:Reviewing|Approved|Blocked)$/.exec(
+    thread.title,
+  );
+  return match ? Number(match[1] ?? match[2]) : null;
+}
+
+export function reviewRevision(entry: PullRequestListEntry, summary: PullRequestSummary | null) {
+  if (!summary || summary.updatedAt < entry.updatedAt) return entry;
+  const changed = summary.headSha && entry.headSha && entry.headSha !== summary.headSha;
+  return {
+    ...entry,
+    headSha: summary.headSha ?? entry.headSha,
+    observedAt: summary.observedAt ?? entry.observedAt,
+    state: summary.state,
+    isDraft: summary.isDraft ?? entry.isDraft,
+    reviewDecision:
+      summary.reviewDecision === undefined && !changed
+        ? entry.reviewDecision
+        : summary.reviewDecision,
+    checksState:
+      summary.checksState === undefined && !changed ? entry.checksState : summary.checksState,
+    mergeability: summary.mergeability ?? entry.mergeability,
+    rebaseRequired: summary.rebaseRequired ?? entry.rebaseRequired,
+    canMergeNow: changed ? false : entry.canMergeNow,
+  };
+}
+
+export function readyToMerge(entry: ReturnType<typeof reviewRevision>) {
+  return (
+    entry.state === "open" &&
+    !entry.isDraft &&
+    entry.reviewDecision === "approved" &&
+    isAuthoredByViewer(entry) &&
+    !entry.rebaseRequired &&
+    entry.mergeability === "mergeable" &&
+    entry.checksState !== "pending" &&
+    entry.checksState !== "failing" &&
+    (entry.canMergeNow ?? entry.checksState === "passing")
+  );
+}
+
+export function reviewStatusForViewer(
+  entry: ReturnType<typeof reviewRevision>,
+  status: ReturnType<typeof pullRequestReviewStatus>,
+) {
+  if (readyToMerge(entry)) return "merge";
+  if (
+    status === "ready" &&
+    (isAuthoredByViewer(entry) || entry.isDraft || !entry.viewer || !entry.author)
+  )
+    return "reviewed";
+  return status;
+}
+
+export function reviewVerdict(run: ReviewRun) {
+  const result = run.result;
+  const report = result && typeof result === "object" && "review" in result ? result.review : null;
+  const recommendation =
+    run.tags?.find((tag) => tag.startsWith("recommendation-"))?.slice(15) ??
+    (result && typeof result === "object" && "recommendation" in result
+      ? result.recommendation
+      : null);
+  if (recommendation === "approve") return "approved";
+  if (recommendation === "request_changes") return "blocked";
+  if (recommendation) return "inconclusive";
+  if (
+    !report ||
+    typeof report !== "object" ||
+    !("summary" in report) ||
+    typeof report.summary !== "string"
+  )
+    return null;
+  // Installed workflows predate structured verdicts. Only accept a direct decision,
+  // never an approval mentioned in a finding, quote, or earlier review.
+  const summary = report.summary.replace(/[*_`]/g, "").trim();
+  const sections = summary.split(/^#{0,6}\s*(?:agent approval|verdict|recommendation)\s*:?\s*/im);
+  const decision =
+    sections
+      .at(-1)
+      ?.trim()
+      .replace(/^✅\s*/, "") ?? "";
+  const first = decision.split(/\r?\n/, 1)[0] ?? "";
+  if (
+    /^(?:❌\s*)?(?:i\s+)?(?:request(?:ing)? changes|changes (?:requested|required|needed)|needs? changes|blocked|not approved|do not approve|cannot approve)\b/i.test(
+      first,
+    )
+  )
+    return "blocked";
+  if (sections.length === 1 && decision.includes("\n")) return "inconclusive";
+  if (
+    /\b(?:if|once|unless|after|provided|pending|subject to|except|but|until|request changes|changes requested|not approved)\b/i.test(
+      first,
+    )
+  )
+    return "inconclusive";
+  return /^(?:i\s+)?(?:approve|approved|recommend approval|ready for approval)(?:\b|$)/i.test(first)
+    ? "approved"
+    : "inconclusive";
+}
+
+export function reviewRunsForEntry<R extends ReviewRun>(
+  entry: Pick<ReviewEntry, "projectId" | "url">,
+  runs: readonly R[],
+) {
+  const workflow = "discode-github-review" + projectSuffix(entry.projectId);
+  const url = entry.url.toLowerCase();
+  return runs.filter((run) => run.workflow === workflow && run.subject?.url?.toLowerCase() === url);
+}
+
+export function reviewChatTitle(
+  number: number,
+  status: ReturnType<typeof pullRequestReviewStatus>,
+) {
+  const label =
+    status === "ready" || status === "approved"
+      ? "Approved"
+      : status === "reviewing" || status === "queued"
+        ? "Reviewing"
+        : "Blocked";
+  return `#${number} - ${label}`;
+}
+
+export function pullRequestReviewStatus(
+  entry: ReviewEntry,
+  runs: readonly ReviewRun[],
+  chat: Pick<EnvironmentThreadShell, "runtime" | "latestRun"> | null,
+  chatHead: string,
+) {
+  if (threadRuntimeIsActive(chat?.runtime)) return "reviewing";
+  const reviews = reviewRunsForEntry(entry, runs);
+  const current = reviews.find((r) => r.status === "running" || r.status === "waiting");
+  const finished = (r: ReviewRun) =>
+    r.status === "completed" ||
+    r.tags?.some((tag) => tag === "reviewed" || tag === "approval" || tag === "publish");
+  if (current && !finished(current)) {
+    if (current.progress?.step?.kind === "ask") return "waiting";
+    return current.progress?.step?.kind === "queue" ? "queued" : "reviewing";
+  }
+  const last = reviews.find(finished);
+  const manual = chat?.latestRun?.status === "completed" ? chat.latestRun : null;
+  if (!last && !manual) return reviews[0]?.status === "paused" ? "paused" : "unreviewed";
+  const result = last?.result;
+  const manualLatest = !last || (manual?.completedAt && manual.completedAt > last.startedAt);
+  const head = manualLatest
+    ? chatHead
+    : (last.tags?.find((tag) => tag.startsWith("head-"))?.slice(5) ??
+      (result && typeof result === "object" && "head" in result && typeof result.head === "string"
+        ? result.head
+        : null));
+  // A finished review can arrive before the list refreshes to the head it reviewed.
+  if (
+    head &&
+    entry.headSha &&
+    head !== entry.headSha &&
+    (!last || !entry.observedAt || entry.observedAt >= Date.parse(last.startedAt))
+  )
+    return "updated";
+  if (entry.reviewDecision === "changes-requested") return "blocked";
+  if (
+    last &&
+    !manualLatest &&
+    last === reviews[0] &&
+    (last.status === "completed" || last.status === "running" || last.status === "waiting") &&
+    (!entry.headSha || head === entry.headSha)
+  ) {
+    const verdict = reviewVerdict(last);
+    if (verdict === "blocked") return "blocked";
+    if (verdict === "approved")
+      return entry.reviewDecision === "approved" || (entry.state && entry.state !== "open")
+        ? "approved"
+        : "ready";
+  }
+  return "reviewed";
+}
+
+export function observedReviewPoll(
+  runs: readonly Pick<WorkflowRun, "workflow" | "tags">[],
+  name: string,
+) {
+  for (const run of runs) {
+    if (run.workflow !== name) continue;
+    const tag = run.tags?.find((t) => /^next-poll-\d{13}$/.test(t));
+    if (tag) return DateTime.formatIso(DateTime.makeUnsafe(Number(tag.slice("next-poll-".length))));
+  }
+  return null;
+}
+
+export function reviewPollTime(next: string, now: number) {
+  const seconds = Math.ceil((Date.parse(next) - now) / 1000);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  const two = (n: number) => String(n).padStart(2, "0");
+  return (
+    (seconds >= 3600 ? Math.floor(seconds / 3600) + ":" : "") +
+    two(Math.floor(seconds / 60) % 60) +
+    ":" +
+    two(seconds % 60)
   );
 }
 

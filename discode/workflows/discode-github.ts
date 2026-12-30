@@ -1,4 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { workflowName, github, project } from "./discode/config.ts";
 import { approved, get, inbox, intake, publishOnce, roomTags, routing, secret, Ticket, write } from "./discode/inbox.ts";
 
@@ -130,6 +132,7 @@ const ReviewReport = Schema.Struct({
 });
 const FollowUpReport = Schema.Struct({
   ...ReviewReport.fields,
+  recommendation: Schema.optional(Schema.Literals(["approve", "request_changes", "inconclusive"])),
   checks: Schema.Array(Schema.Struct({
     finding: Schema.Int,
     status: Schema.Literals(["fixed", "open", "uncertain"]),
@@ -141,6 +144,64 @@ const ReviewHistory = Schema.Struct({
   head: Schema.String,
   review: ReviewReport,
   published: Schema.Array(Schema.String),
+});
+
+const historyPrefix = `${workflowName("discode")}/reviews/${repository}/`;
+const chatRoot = `${workflowName("discode")}/review-chats/${repository}/`;
+const chatPrefix = chatRoot + "active/";
+const trackedChat = (id: string) => T3.store.entry(chatPrefix + id, Schema.String);
+
+async function threadCommand(...args: string[]) {
+  const { stdout } = await promisify(execFile)("t3", ["thread", ...args, "--json"], {
+    timeout: 15_000, windowsHide: true,
+  });
+  return JSON.parse(stdout);
+}
+
+async function settleReview(id: string, threadId: string) {
+  if (!/^workflow:[0-9a-f]{64}$/.test(threadId)) return "defer";
+  // An open PR can disappear between pages of a busy repository.
+  const pr = await readPull(id);
+  if (String(pr.number) !== id || pr.state !== "closed") return "defer";
+  const { thread } = await threadCommand("show", threadId, "--messages", "0");
+  if (thread.threadId !== threadId || (workflowName("discode") !== "discode" &&
+      workflowName("discode") !== "discode--" + Buffer.from(thread.projectId).toString("hex"))) return "defer";
+  if (thread.archived || thread.settled) return "inactive";
+  if (thread.activeRunId !== null || thread.pendingRequestCount !== 0 || thread.status === "running") return "defer";
+  const result = await threadCommand("settle", threadId);
+  return result.threadId === threadId && result.settled === true ? "settled" : "defer";
+}
+
+const settleClosed = Effect.fn(function* (openIds: ReadonlySet<string>, target?: string) {
+  if (target && openIds.has(target)) return 0;
+  // Import pre-existing chats once. Keep the larger review reports for reopening.
+  const cursor = T3.store.entry(chatRoot + "cursor", Schema.String);
+  const after = Option.getOrUndefined(yield* cursor.get);
+  if (after === undefined) {
+    const history = yield* T3.store.entries(historyPrefix, Schema.Struct({ threadId: Schema.String }));
+    for (const { key, value } of history) {
+      yield* trackedChat(key.slice(historyPrefix.length)).set(value.threadId);
+    }
+    yield* cursor.set("");
+  }
+  const chats = (yield* T3.store.entries(chatPrefix, Schema.String)).filter(({ key }) => {
+    const id = key.slice(chatPrefix.length);
+    return (!target || id === target) && !openIds.has(id);
+  });
+  // Bound CLI launches during backfill and rotate past busy or unavailable chats.
+  const start = Math.max(0, chats.findIndex(({ key }) => key > (after ?? "")));
+  const batch = chats.slice(start, start + 10);
+  let settled = 0;
+  for (const { key, value } of batch) {
+    const id = key.slice(chatPrefix.length);
+    const outcome = yield* Effect.tryPromise(() => settleReview(id, value)).pipe(
+      Effect.catch(() => Effect.as(Effect.logWarning(`Could not settle review for ${repository}#${id}. Will retry on a later poll.`), "defer")),
+    );
+    if (outcome !== "defer") yield* trackedChat(id).delete;
+    if (outcome === "settled") settled++;
+  }
+  if (!target && batch.length) yield* cursor.set(start + batch.length < chats.length ? batch[batch.length - 1].key : "");
+  return settled;
 });
 
 const ThreadPage = Schema.Struct({
@@ -300,8 +361,11 @@ const review = Effect.fn(function* (ticket: Ticket, run: { id: string }, version
   if (!route) return yield* T3.stop("Review routing changed. Restart this item from Jobs.");
   yield* T3.subject(ticket.url);
   yield* T3.title(`#${ticket.id} · ${ticket.title}`);
+  let recommendation: string | undefined;
   const stage = (name: string, threadId?: string) => T3.tags([
+    "head-" + ticket.revision,
     "discode", "github", name, ...roomTags(route.roomId), ...(threadId ? ["chat-" + threadId] : []),
+    ...(recommendation ? ["recommendation-" + recommendation] : []),
   ]);
   yield* stage("review");
   const patch = yield* T3.step(
@@ -323,7 +387,7 @@ const review = Effect.fn(function* (ticket: Ticket, run: { id: string }, version
   const agent = {
     project,
     title: `Review #${ticket.id} · ${ticket.title}`,
-    runtimeMode: "approval-required",
+    runtimeMode: ticket.automated ? "full-access" : "approval-required",
     timeout: "45 minutes",
     brief: `Review the GitHub diff below for concrete regressions, correctness and missing coverage.
 Report severity, file and line, failure scenario and a suggested fix for each actionable finding.
@@ -340,7 +404,7 @@ ${patch.text}`,
     if (!fresh) return yield* T3.stop("Superseded while reviewing. Discard the review.");
     return { head: ticket.revision, partial: patch.partial, review: first.value };
   }
-  const history = T3.store.entry(`${workflowName("discode")}/reviews/${repository}/${ticket.id}`, ReviewHistory);
+  const history = T3.store.entry(historyPrefix + ticket.id, ReviewHistory);
   const previous = version === 3 ? yield* T3.step("previous-review", {
     returns: Schema.NullOr(ReviewHistory),
   }, Effect.map(history.get, Option.getOrNull)) : null;
@@ -368,10 +432,14 @@ Changes since last review: ${delta || "Same head. Recheck the current comparison
     const review = yield* T3.within("discode-github-reviewers", { limit: 2 }, T3.agent(
       index ? "review-" + (index + 1) : "review",
       {
-        ...(previous ? { thread: { threadId: previous.threadId, reopen: true }, timeout: agent.timeout } : {
+        ...(previous ? {
+          thread: { threadId: previous.threadId, reopen: true, runtimeMode: agent.runtimeMode },
+          timeout: agent.timeout,
+        } : {
           ...agent,
+          ...(version === 3 ? { title: `#${ticket.id} - Reviewing` } : {}),
           ...(member ? {
-            title: member.name + " · " + agent.title,
+            ...(version === 3 ? {} : { title: member.name + " · " + agent.title }),
             model: { instanceId: member.instanceId, model: member.model },
           } : {}),
         }),
@@ -380,6 +448,7 @@ Changes since last review: ${delta || "Same head. Recheck the current comparison
 one-based file line numbers. Use RIGHT for additions, LEFT for deletions. Put other findings
 in the summary. Do not include secrets or private workspace information.
 Channel review rules: ${route.rules}
+${version === 3 ? "Set recommendation to approve only if you explicitly recommend approval of this revision. Use request_changes for blocking findings and inconclusive when you cannot decide. Match your summary. This is advisory and never approves on GitHub." : ""}
 Your review focus: ${version === 3 ? route.assignees.map(a => a.focus).filter(Boolean).join("\n") : member?.focus ?? ""}
 The workflow handles publication. Return the review here even if the rules request posting.
 ${followUp || (version === 3 ? "Return an empty checks array for this initial review." : "")}
@@ -407,8 +476,12 @@ ${agent.brief}`,
   const summary = assessment.length
     ? [report.summary, "### Previous findings", assessment.join("\n")].join("\n\n") : report.summary;
   if (version === 3) {
-    yield* T3.step("remember-review", { returns: Schema.Void },
-      history.set({ threadId, head: ticket.revision, review: report, published }));
+    recommendation = assessed.some(a => a.status !== "fixed")
+      ? "request_changes" : reports[0]?.recommendation;
+    yield* T3.step("remember-review", { returns: Schema.Void }, T3.store.transaction(
+      Effect.andThen(history.set({ threadId, head: ticket.revision, review: report, published }),
+        trackedChat(ticket.id).set(threadId)),
+    ));
     yield* stage("reviewed", threadId);
   }
   const fresh = yield* T3.step(
@@ -417,7 +490,8 @@ ${agent.brief}`,
     Effect.tryPromise(async () => (await current(ticket))?.base.sha === patch.base),
   );
   if (!fresh) return yield* T3.stop("Superseded while reviewing. Discard the review.");
-  const result = { head: ticket.revision, partial: patch.partial, review: { ...report, summary } };
+  const result = { head: ticket.revision, partial: patch.partial, review: { ...report, summary },
+    ...(recommendation ? { recommendation } : {}) };
   const automatic = version === 3 && github.requireComment === true;
   if (!automatic && !github.publish) return result;
   const draft = reviewDraft(result.review, patch.text, patch.partial);
@@ -498,7 +572,7 @@ if (project && repository) {
     { version: 3, payload: Ticket, asks: { intake: "Approve reviewer", publish: "Post GitHub review" } },
     (ticket, run) => T3.within(`discode-review/${repository}/${ticket.id}`, { limit: 1 }, review(ticket, run, 3)),
   );
-  const sync = inbox({ selectors, provider: "github", pollMinutes: github.pollMinutes, worker, list });
+  const sync = inbox({ selectors, provider: "github", pollMinutes: github.pollMinutes, worker, list, settleClosed });
   if (github.webhook) {
     T3.workflow(
       workflowName("discode-github-webhook"),
