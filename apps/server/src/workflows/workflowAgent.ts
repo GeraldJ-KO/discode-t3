@@ -53,7 +53,7 @@ export interface AgentOptions<A, I> extends AgentLaunch {
   readonly model?: AgentModel;
   readonly project?: string;
   readonly environment?: string;
-  readonly thread?: AgentThread;
+  readonly thread?: AgentThread & { readonly reopen?: boolean };
   /**
    * The issue this job is about. Its thread shows the issue, and the issue's page lists the
    * thread. Only for a thread on this server, not one in a linked `environment`.
@@ -291,6 +291,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         project: options.project,
         environment: thread === undefined ? options.environment : thread.environment,
         thread: thread?.threadId,
+        ...(options.thread?.reopen ? { reopen: true } : {}),
         issue: options.issue,
       })
       .pipe(

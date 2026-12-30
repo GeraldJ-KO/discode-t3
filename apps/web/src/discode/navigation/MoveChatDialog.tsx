@@ -17,7 +17,15 @@ import { readEnvironmentScope } from "../../state/session";
 import type { Channel } from "../channelActions";
 import { folderPath } from "./folders";
 
-export function MoveChatDialog({ thread, close }: { thread: Channel; close: () => void }) {
+export function useMoveChatDialog() {
+  const [moving, moveChat] = useState<Channel | null>(null);
+  return {
+    moveChat,
+    moveDialog: moving && <MoveChatDialog thread={moving} close={() => moveChat(null)} />,
+  };
+}
+
+function MoveChatDialog({ thread, close }: { thread: Channel; close: () => void }) {
   const gt = useGT();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);

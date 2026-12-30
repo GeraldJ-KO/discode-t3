@@ -6,7 +6,7 @@ import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection, normalizeSelectionOptions } from "@t3tools/shared/model";
-import { useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -88,6 +88,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     scheduleComposerFocus,
   } = input;
   const messages = useMessages();
+  const gt = useGT();
   const navigate = useNavigate();
   const setStickyComposerModelSelection = useComposerDraftStore(
     (store) => store.setStickyModelSelection,
@@ -136,7 +137,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const onProviderModelSelect = (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
+    options?: { focusComposer?: boolean; preset?: ModelSelection },
   ) => {
     if (!activeThread) return;
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
@@ -182,6 +183,10 @@ export function useComposerSelection(input: ComposerSelectionInput) {
           activeThread.modelSelection.model === model,
       },
     );
+    if (options?.preset && resolvedModel !== model) {
+      toastManager.add({ type: "warning", title: gt`${{ model }} (Unavailable)` });
+      return;
+    }
     const storedDraft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
     const draft = draftModelSelectionApplies(storedDraft, threadHasStarted(activeThread))
       ? storedDraft
@@ -194,7 +199,8 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
     if (
       !resolvedModel ||
-      (instanceId === shownInstanceId &&
+      (!options?.preset &&
+        instanceId === shownInstanceId &&
         shownSelection.instanceId === instanceId &&
         shownSelection.model === resolvedModel)
     ) {
@@ -219,7 +225,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
           ? threadSelection.options
           : undefined;
     const nextModelSelection = normalizeSelectionOptions(
-      createModelSelection(instanceId, resolvedModel, pickOptions),
+      options?.preset ?? createModelSelection(instanceId, resolvedModel, pickOptions),
       entry?.driver,
       entry?.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
     );

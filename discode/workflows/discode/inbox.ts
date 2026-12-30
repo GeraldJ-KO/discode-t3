@@ -128,7 +128,7 @@ export function routing(provider: "github" | "wrike", input: unknown) {
   // project or publication target. Rule edits alone do not enqueue a backlog.
   const fingerprint = (route: Route) => createHash("sha256").update(JSON.stringify([
     project, baseRef, github.repository, github.publish, provider, route,
-    ...(provider === "wrike" ? [wrike.host, wrike.publish] : [github.reviewer]),
+    ...(provider === "wrike" ? [wrike.host, wrike.publish] : [github.reviewer, ...(github.requireComment ? ["require-comment"] : [])]),
   ])).digest("hex");
   return {
     pick,
@@ -164,6 +164,10 @@ export const Ticket = Schema.Struct({
   title: Schema.String,
   url: Schema.String,
   revision: Schema.String,
+  draft: Schema.optional(Schema.Boolean),
+  manual: Schema.optional(Schema.Boolean),
+  followUp: Schema.optional(Schema.Boolean),
+  baseRef: Schema.optional(Schema.String),
   scope: Schema.String,
   route: Schema.optional(Schema.String),
   roomId: Schema.optional(Schema.String),
@@ -178,16 +182,24 @@ const Snapshot = Schema.Struct({
   initialized: Schema.Boolean,
   items: Schema.Record(
     Schema.String,
-    Schema.Struct({ revision: Schema.String, route: Schema.optional(Schema.String), runId: Schema.NullOr(Schema.String) }),
+    Schema.Struct({
+      revision: Schema.String, baseRef: Schema.optional(Schema.String), route: Schema.optional(Schema.String),
+      draft: Schema.optional(Schema.Boolean), manual: Schema.optional(Schema.Boolean), runId: Schema.NullOr(Schema.String),
+    }),
   ),
 });
+
+function sameRevision(ticket: Ticket, item: typeof Snapshot.Type.items[string] | undefined) {
+  return item?.revision === ticket.revision && (!item.baseRef || item.baseRef === ticket.baseRef) && !!item.draft === !!ticket.draft &&
+    (item.route ?? "") === (ticket.route ?? "");
+}
 
 interface Inbox {
   provider: "github" | "wrike";
   pollMinutes: number;
   selectors: string;
   worker: Parameters<typeof T3.start<Ticket>>[0];
-  list: (id?: string) => Promise<{ scope: string; tickets: Ticket[] }>;
+  list: (id?: string, manual?: boolean, includeFollowUps?: boolean) => Promise<{ scope: string; tickets: Ticket[]; openIds?: ReadonlySet<string> }>;
 }
 
 // One writer per inbox. A webhook, a tick and a manual request all read fresh
@@ -199,7 +211,7 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
     workflowName(`discode-${provider}-list`),
     { version: 1, payload: Schema.Struct({}), concurrency: 1 },
     Effect.fn(function* () {
-      yield* T3.title(provider === "github" ? "Ready pull requests" : "Active assignments");
+      yield* T3.title(provider === "github" ? "Eligible pull requests" : "Active assignments");
       const rows = yield* T3.step("read-inbox", {
         returns: Schema.Struct({ total: Schema.Int, items: Schema.Array(Schema.Struct({
           id: Schema.String, title: Schema.String, roomId: Schema.optional(Schema.String), runId: Schema.NullOr(Schema.String),
@@ -210,8 +222,7 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
         const before = Option.getOrUndefined(yield* store.get);
         return { total: tickets.length, items: tickets.slice(0, 500).map(ticket => ({
           id: ticket.id, title: ticket.title.slice(0, 220), roomId: ticket.roomId ?? "",
-          runId: before?.items[ticket.id]?.revision === ticket.revision &&
-            (before.items[ticket.id]?.route ?? "") === (ticket.route ?? "") ? before.items[ticket.id]?.runId ?? null : null,
+          runId: sameRevision(ticket, before?.items[ticket.id]) ? before?.items[ticket.id]?.runId ?? null : null,
         })) };
       }));
       return rows;
@@ -228,6 +239,8 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
         number: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
         taskId: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/))),
         force: Schema.optional(Schema.Boolean),
+        manual: Schema.optional(Schema.Boolean),
+        rerun: Schema.optional(Schema.Boolean),
       }),
       triggers: pollMinutes ? [T3.every(`${pollMinutes} minutes`)] : [],
     },
@@ -236,14 +249,19 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
       if ((provider === "github" ? input.taskId : input.number) !== undefined) {
         return yield* T3.stop("Wrong identifier for this inbox.");
       }
+      const repeat = input.manual || input.rerun;
+      if (repeat && (provider !== "github" || !target || input.webhook || input.scheduledAt)) {
+        return yield* T3.stop("Manual review requires a single pull request.");
+      }
       if (input.force && !target) return yield* T3.stop("Force requires a single item.");
       const result = yield* T3.step(
         "sync",
         { returns: Schema.Struct({ eligible: Schema.Number, started: Schema.Array(Schema.String) }) },
         Effect.gen(function* () {
-          const { scope, tickets } = yield* Effect.tryPromise(() => list(target));
+          const { scope, tickets: candidates, openIds } = yield* Effect.tryPromise(() => list(target, input.manual, true));
           const store = T3.store.entry(`${workflowName("discode")}/${provider}/${scope}`, Snapshot);
           const prior = Option.getOrUndefined(yield* store.get);
+          const tickets = candidates.filter(t => !t.followUp || prior?.items[t.id]?.runId);
           // A force request must not cancel its own replacement if the server
           // restarted between the snapshot write and the step checkpoint.
           if (prior?.scan === run.id) {
@@ -260,7 +278,27 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
           for (const [id, old] of Object.entries(items)) {
             if (target && id !== target) continue;
             const ticket = current.get(id);
-            if (ticket?.revision === old.revision && (ticket.route ?? "") === (old.route ?? "") && !input.force) continue;
+            if (ticket && old.runId && !input.force && provider === "github" &&
+                (repeat || !sameRevision(ticket, old))) {
+              const runs = yield* T3.runs({ workflow: worker, subject: ticket.url });
+              const active = runs.find(r => r.id === old.runId && (r.status === "running" || r.status === "waiting"));
+              if (active && sameRevision(ticket, old)) {
+                started.push(old.runId);
+                continue;
+              }
+              // The first turn owns the chat ID until it returns. Let it finish under
+              // the PR lock. Its stale comparison cannot pass the publication check.
+              if (active?.tags.includes("reviewing")) {
+                delete items[id];
+                continue;
+              }
+            }
+            if (ticket && sameRevision(ticket, old) && !input.force && !repeat) {
+              if (ticket.baseRef && !old.baseRef) items[id] = { ...old, baseRef: ticket.baseRef };
+              continue;
+            }
+            // A one-click review can be outside the automatic author/draft filters.
+            if (old.manual && !ticket && openIds?.has(id)) continue;
             if (old.runId) {
               yield* T3.cancel(old.runId, ticket ? "Replaced by a new run" : "No longer eligible");
             }
@@ -269,21 +307,22 @@ export function inbox({ provider, pollMinutes, selectors, worker, list }: Inbox)
           for (const ticket of current.values()) {
             const { id, revision, url } = ticket;
             const route = ticket.route ?? "";
+            const snapshot = { revision, route, baseRef: ticket.baseRef, manual: ticket.manual, ...(ticket.draft ? { draft: true } : {}) };
             if (items[id]?.runId || (items[id] && !target)) continue;
             const known = prior?.items[id];
-            if (!target && (!prior?.initialized ||
+            if (!target && !known?.runId && (!prior?.initialized ||
                 (rebaseline && (!known || (known.route ?? "") !== route)))) {
-              items[id] = { revision, route, runId: null };
+              items[id] = { ...snapshot, runId: null };
               continue;
             }
             // A crash after start but before saving the snapshot repeats the
             // same key. A later reopening or reassignment gets a new one.
-            const epoch = input.force ? `force-${run.id}` : (prior?.scan ?? "initial");
+            const epoch = input.force || repeat ? `force-${run.id}` : (prior?.scan ?? "initial");
             const { runId } = yield* T3.start(worker, ticket, {
               key: `${scope}/${id}/${revision}/${epoch}`,
               subject: url,
             });
-            items[id] = { revision, route, runId };
+            items[id] = { ...snapshot, runId };
             started.push(runId);
           }
           yield* store.set({

@@ -105,6 +105,7 @@ export class WorkflowAgents extends Context.Service<
       readonly environment: string | undefined;
       /** Continue this thread instead of starting one. */
       readonly thread: string | undefined;
+      readonly reopen?: boolean;
       /** An issue the thread is about, which it is linked to. */
       readonly issue?: IssueAddress | undefined;
       /** How a new thread starts. Refused with `thread`, which keeps how it started. */

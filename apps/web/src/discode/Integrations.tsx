@@ -1,9 +1,15 @@
+import { useGT } from "gt-react";
+import { useNavigate } from "@tanstack/react-router";
+import { projectRepositoryOn } from "@t3tools/client-runtime/source-control-clients";
+import JobStart from "./JobStart";
+import { closeChannel, useActiveChannel } from "./directory";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Effect from "effect/Effect";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { useActiveChannel } from "./directory";
+
 import { TerminalTarget } from "./TerminalTarget";
 import { ChannelRoutes } from "./ChannelRoutes";
+import { ReviewAuthors, validAuthors } from "./ReviewAuthors";
 import { useMemo, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -18,7 +24,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useHostActions, type Credential } from "./hostActions";
 import { assemble, configFrom, defaults, projectSuffix, workflowFile, type IntegrationConfig } from "./workflowBundle";
 
-function Credentials({ id, projectId }: { id: EnvironmentId; projectId: ProjectId | undefined }) {
+function Credentials({ id, projectId, reviews }: { reviews?: boolean | undefined; id: EnvironmentId; projectId: ProjectId | undefined }) {
   const host = useHostActions(id, projectId);
   const [name, select] = useState<Credential>("github-token");
   const [token, change] = useState("");
@@ -39,13 +45,13 @@ function Credentials({ id, projectId }: { id: EnvironmentId; projectId: ProjectI
     <p>Saved outside the checkout in ~/.config/discode/ for this host user. Saving replaces that file. A dedicated terminal in {host.thread ?? "the current chat"} will run Node to install or remove it. For trusted hosts only.</p>
     <fieldset className="dc-box" disabled={host.busy}>
       <TerminalTarget id={id} projectId={projectId}/>
-      <select aria-label="Credential" value={name} onChange={e => {
+      {reviews ? <strong>GitHub access token</strong> : <select aria-label="Credential" value={name} onChange={e => {
         select(e.target.value as Credential); change(""); confirm(false); setAction(""); setUncertain(false);
       }}>
         <option value="github-token">GitHub access token</option>
         <option value="github-hook-secret">GitHub webhook secret</option>
         <option value="wrike-token">Wrike access token</option>
-      </select>
+      </select>}
       <input aria-label="Credential value" value={token} type="password" autoComplete="new-password" maxLength={4096}
         placeholder="Enter a new value" onChange={e => { change(e.target.value); confirm(false); }} />
       <div className="dc-line">
@@ -66,6 +72,7 @@ function Credentials({ id, projectId }: { id: EnvironmentId; projectId: ProjectI
 }
 
 interface Target {
+  reviews?: boolean | undefined;
   environmentId?: EnvironmentId | undefined;
   projectId?: ProjectId | undefined;
   roomId?: string | undefined;
@@ -89,15 +96,22 @@ function overlaps(config: IntegrationConfig, other: IntegrationConfig) {
   return !ours.length || !theirs.length || ours.some(folder => theirs.includes(folder));
 }
 
-function Editor({ id, source, refresh, suffix, root, others, projectId, initialRoom, revision }: {
+function Editor({ id, source, refresh, suffix, root, others, projectId, initialRoom, revision, reviews, repository }: {
+  reviews?: boolean | undefined; repository: string;
   projectId: ProjectId; initialRoom: string; revision: number;
   id: EnvironmentId; source: string | undefined; refresh: () => void;
   suffix: string; root: string; others: readonly IntegrationConfig[];
 }) {
+  const gt = useGT();
   const projects = useProjects();
   const scratch = projects.find(p => p.environmentId === id && p.isScratch && !p.archivedAt);
   const [baseline, setBaseline] = useState(source);
-  const [draft, set] = useState<IntegrationConfig>(() => (source && configFrom(source)) || { ...defaults, project: root });
+  const initialDraft = () => {
+    const config = (source && configFrom(source)) || { ...defaults, project: root };
+    return reviews && !config.github.repository
+      ? { ...config, github: { ...config.github, repository } } : config;
+  };
+  const [draft, set] = useState<IntegrationConfig>(initialDraft);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [overwrite, permitOverwrite] = useState(false);
@@ -109,7 +123,8 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
   const wrike = draft.wrike;
   const generated = useMemo(() => assemble(draft, suffix), [draft, suffix]);
   const conflict = others.some(other => overlaps(draft, other));
-  const invalid = conflict || !validRoutes(draft) || draft.project !== root ||
+  const invalid = !validAuthors(github.readyAuthors) || !validAuthors(github.draftAuthors) ||
+    ((!!reviews || github.requireComment || github.pollMinutes > 0) && !github.repository) || conflict || !validRoutes(draft) || draft.project !== root ||
     !/^origin\/[a-zA-Z0-9_.\/-]+$/.test(draft.baseRef) || draft.baseRef.includes("..") ||
     (!!github.repository && !/^[\w.-]+\/[\w.-]+$/.test(github.repository)) ||
     !/^(?:www|app-eu|app-us|app-us2|app-ap|app-au|app-ca|app-eu2)\.wrike\.com$/.test(wrike.host) ||
@@ -122,7 +137,7 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
     </details>
     <button className="dc-subtle" onClick={() => {
       setBaseline(source);
-      set((source && configFrom(source)) || { ...defaults, project: root });
+      set(initialDraft());
       permitOverwrite(false);
       setConfirm(false);
       refresh();
@@ -156,7 +171,7 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
       if (change._tag !== "Success") { report("No confirmation from the host. Reload definitions and review the installed source before retrying."); refresh(); return; }
       if (change.value.changed) setBaseline(deleting ? undefined : generated);
       report(change.value.problems.map(p => p.message).join("\n") ||
-        (!change.value.changed ? "The host made no changes." : deleting ? "Workflows removed. Stored credentials remain until removed separately." : "Workflows saved. Check Jobs for the active definitions."));
+        (!change.value.changed ? "The host made no changes." : deleting ? "Workflows removed. Stored credentials remain until removed separately." : reviews ? gt`Review settings saved.` : "Workflows saved. Check Jobs for the active definitions."));
       setConfirm(false);
       permitOverwrite(false);
       refresh();
@@ -166,14 +181,33 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
     {conflict && <p role="alert">Another project on this host owns that GitHub repository or Wrike inbox. Use distinct direct folder IDs in every Wrike project.</p>}
     {!validRoutes(draft) && <p role="alert">Use distinct target branches or folder IDs, without spaces. A blank Wrike folder must be the only rule.</p>}
     {draft.project !== root && <p role="alert">This project moved. Remove its old installation and install it again.</p>}
-    <label>Base branch <input value={draft.baseRef} onChange={e => set({ ...draft, baseRef: e.target.value })}/></label>
-    <div className="dc-columns">
-      {(["github", "wrike"] as const).map(service => <div className="dc-box" key={service}>
+    {!reviews && <label>Base branch <input value={draft.baseRef} onChange={e => set({ ...draft, baseRef: e.target.value })}/></label>}
+    <div className={reviews ? "dc-panel" : "dc-columns"}>
+      {(reviews ? ["github"] as const : ["github", "wrike"] as const).map(service => <div className="dc-box" key={service}>
         <strong>{service === "github" ? "GitHub reviews" : "Wrike tickets"}</strong>
         {service === "github" ? <>
-          <label>Repository <input value={github.repository} placeholder="owner/repo · blank disables" onChange={e =>
+          <label>Repository <input value={github.repository} placeholder={reviews ? "owner/repo" : "owner/repo · blank disables"} onChange={e =>
             set({ ...draft, github: { ...github, repository: e.target.value.trim() } })}/></label>
-          <label>Requested reviewer <input value={github.reviewer} placeholder="Optional login" onChange={e =>
+          <label className="dc-line">
+            <input type="checkbox" checked={github.pollMinutes > 0} onChange={e =>
+              set({ ...draft, github: { ...github, pollMinutes: e.target.checked ? 1 : 0 } })}/>
+            {gt`Automatic reviews`}
+          </label>
+          {github.pollMinutes > 0 && <>
+            <label>{gt`Poll interval (minutes)`}
+              <input type="number" min="1" max="10080" value={github.pollMinutes}
+                onChange={e => set({ ...draft, github: { ...github, pollMinutes: Math.max(1, Number(e.target.value)) } })}/>
+            </label>
+            <small>{gt`The first poll records existing PRs. After that, matching PRs trigger reviews when opened, updated with new commits or switched between draft and ready.`}</small>
+          </>}
+          <label className="dc-line">
+            <input type="checkbox" checked={!!github.requireComment} onChange={e =>
+              set({ ...draft, github: { ...github, requireComment: e.target.checked } })}/>
+            {gt`Always post a review comment`}
+          </label>
+          <small>{gt`Posts to GitHub without approval, even when no bugs are found. Resolves inline comments from this workflow when fixes are verified. Requires pull request write access.`}</small>
+          <ReviewAuthors github={github} update={github => set({ ...draft, github })}/>
+          <label>{gt`Only review PRs requesting this GitHub login`} <input value={github.reviewer} placeholder="Optional login" onChange={e =>
             set({ ...draft, github: { ...github, reviewer: e.target.value.trim() } })}/></label>
         </> : <>
           <label className="dc-line"><input type="checkbox" checked={wrike.enabled} onChange={e =>
@@ -181,10 +215,10 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
           <label>Wrike API host <input value={wrike.host} onChange={e =>
             set({ ...draft, wrike: { ...wrike, host: e.target.value.trim() } })}/></label>
         </>}
-        <label>Check every N minutes · 0 disables polling
+        {service === "wrike" && <label>Check every N minutes · 0 disables polling
           <input type="number" min="0" max="10080" value={draft[service].pollMinutes} onChange={e =>
             set({ ...draft, [service]: { ...draft[service], pollMinutes: Number(e.target.value) } })}/>
-        </label>
+        </label>}
         {(["webhook", "publish"] as const).map(key => <label className="dc-line" key={key}>
           <input type="checkbox" checked={draft[service][key]} onChange={e =>
             set({ ...draft, [service]: { ...draft[service], [key]: e.target.checked } })}/>
@@ -195,7 +229,7 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
           update={routes => set({ ...draft, [service]: { ...draft[service], routes } })}/>
       </div>)}
     </div>
-    <p>Run each inbox on one machine only. First sync records existing items. Use Jobs for individual requests. Webhooks also require registering the host URL with the source service.</p>
+    {!reviews && <p>Run each inbox on one machine only. First sync records existing items. Use Jobs for individual requests. Webhooks also require registering the host URL with the source service.</p>}
     <details className="dc-box"><summary>Review code to install on this host</summary>
       <pre className="dc-code">{generated}</pre>
     </details>
@@ -203,17 +237,23 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
       The installed source differs from this version. I reviewed it in Workflows and accept replacing or removing local edits.</label>}
     <div className="dc-line dc-wrap">
       <button className="dc-primary" disabled={(modified && !overwrite) || !allowed || busy || invalid || generated === source} onClick={() => void apply(false)}>
-        {source ? "Replace managed workflows" : "Install workflows"}
+        {reviews ? gt`Save review settings` : source ? "Replace managed workflows" : "Install workflows"}
       </button>
-      {source && <button className="dc-subtle" disabled={(modified && !overwrite) || !allowed || busy} onClick={() =>
+      {!reviews && source && <button className="dc-subtle" disabled={(modified && !overwrite) || !allowed || busy} onClick={() =>
         confirm ? void apply(true) : setConfirm(true)}>{confirm ? "Confirm removal" : "Uninstall"}</button>}
-      <small>{!allowed ? "Terminal access required." : invalid ? "Check project, origin branch, repository and Wrike host." : "Review pending approvals before changing projects."}</small>
+      <small>{!allowed ? "Terminal access required." : reviews ? invalid ? "Check the repository and review rules." : "" : invalid ? "Check project, origin branch, repository and Wrike host." : "Review pending approvals before changing projects."}</small>
     </div>
     <p role="status">{result}</p>
   </>;
 }
 
-function Definitions({ id, projectId, roomId }: Target & { id: EnvironmentId }) {
+type HostProps = Target & { id: EnvironmentId; close: () => void };
+
+function Definitions({ id, projectId, roomId, reviews, close }: HostProps) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const [manual, showManual] = useState(false);
+  const live = useEnvironmentQuery(reviews ? serverEnvironment.workflowsLive({ environmentId: id, input: {} }) : null);
   const query = useEnvironmentQuery(serverEnvironment.workflowDefinition({ environmentId: id, input: {} }));
   const files = query.data;
   const projects = useProjects().filter(p => p.environmentId === id && !p.archivedAt && !p.isScratch);
@@ -224,32 +264,77 @@ function Definitions({ id, projectId, roomId }: Target & { id: EnvironmentId }) 
   const other = files?.files.find(f => !f.name.startsWith("discode-managed--") &&
     (f.name.startsWith("discode-") || f.workflows.some(w => w.startsWith("discode-"))));
   const source = files?.files.find(f => f.name === workflowFile(suffix))?.source;
+  const identity = project?.repositoryIdentity;
+  const origin = identity?.provider === "github" ? projectRepositoryOn(identity.provider, identity) : null;
+  const repository = origin?.host === "github.com" ? origin.repository : "";
+  const config = source ? configFrom(source) : null;
+  const saved = config?.github.repository;
+  const ready = !!saved && config?.project === project?.workspaceRoot &&
+    !query.isPending && !query.error && !files?.problem && !live.error && !live.data?.definition?.problem &&
+    live.data?.workflows.some(w => w.name === "discode-github-sync" + suffix);
+  const reviewing = !!reviews && manual && !!ready;
   const others = files?.files.flatMap(f => {
     const config = f.name !== workflowFile(suffix) && configFrom(f.source);
     return config ? [config] : [];
   }) ?? [];
   return <>
     <label>Automation project
-      <select value={project?.id ?? ""} onChange={e => choose(projects.find(p => p.id === e.target.value)?.id)}>
+      <select value={project?.id ?? ""} onChange={e => {
+        choose(projects.find(p => p.id === e.target.value)?.id);
+        showManual(false);
+      }}>
         {!project && <option value="">Choose a registered repository</option>}
         {projects.map(p => <option key={p.id} value={p.id}>
           {p.title} · {p.workspaceRoot}{files?.files.some(f => f.name === workflowFile(projectSuffix(p.id))) ? " · installed" : ""}
         </option>)}
       </select>
     </label>
-    <Credentials id={id} projectId={project?.id} />
-    {project && <button className="dc-subtle" onClick={() => window.dispatchEvent(new CustomEvent("discode:jobs", {
+    {reviews && project && <>
+      <div className="dc-line dc-wrap">
+        <button className="dc-subtle" aria-pressed={!reviewing} onClick={() => showManual(false)}>{gt`Reviewer setup`}</button>
+        <button className="dc-subtle" aria-pressed={reviewing} disabled={!ready} onClick={() => showManual(true)}>{gt`Review now`}</button>
+        <button className="dc-subtle" onClick={() => window.dispatchEvent(new CustomEvent("discode:jobs", {
+          detail: { environmentId: id, projectId: project.id, roomId: "", filter: "github" },
+        }))}>{gt`Review history`}</button>
+      </div>
+      {!saved && !query.isPending && <p>{gt`Save these settings to use Review now or set up automatic reviews.`}</p>}
+      {live.error && <p role="alert">{live.error}</p>}
+      {saved && !ready && !live.isPending && !query.isPending &&
+        <p role="alert">Reviewer unavailable. Check the installed definition in Workflows.</p>}
+      {!reviewing && <small>{gt`Use one host per repository. Save a GitHub token with read access to contents and pull requests in Host credentials.`}</small>}
+    </>}
+    {(!reviews || project) && <Credentials reviews={reviews} key={project?.id} id={id} projectId={project?.id} />}
+    {!reviews && project && <button className="dc-subtle" onClick={() => window.dispatchEvent(new CustomEvent("discode:jobs", {
       detail: { environmentId: id, projectId: project.id, roomId: initialRoom || undefined },
     }))}>Open Jobs for {project.title}</button>}
     {query.error && <p role="alert">{query.error}</p>}
     {!files ? <button className="dc-subtle" onClick={query.refresh}>Read definitions again</button>
       : files.single ? <p>This host is configured for a single workflow file. Switch to a workflows directory first.</p>
       : other ? <p>Found {other.name}. Move the manually installed Discode workflows aside before installing the managed version.</p>
-      : project && <Editor key={project.id} projectId={project.id} revision={files.revision} initialRoom={initialRoom} root={project.workspaceRoot} others={others} suffix={suffix} id={id} source={source} refresh={query.refresh}/>}
+      : project && <>
+        {reviews && ready && <div hidden={!reviewing}><div className="dc-panel">
+          <strong>{saved}</strong>
+          <small>{gt`This workflow uses the saved filters. To review any open PR in a chat, click Review in Pull requests.`}</small>
+          <JobStart key={suffix} projectId={project.id} suffix={suffix} workflow="discode-github-sync"
+            id={id} runs={live.data?.runs ?? []} review
+            inspect={run => {
+              closeChannel();
+              close();
+              void navigate({ to: "/workflows", search: { env: id, run } });
+            }}/>
+        </div></div>}
+        <div hidden={reviewing}>
+          <div className="dc-panel">
+            <Editor reviews={reviews} repository={repository} key={project.id} projectId={project.id}
+              revision={files.revision} initialRoom={initialRoom} root={project.workspaceRoot} others={others}
+              suffix={suffix} id={id} source={source} refresh={query.refresh}/>
+          </div>
+        </div>
+      </>}
   </>;
 }
 
-function Host({ id, ...target }: Target & { id: EnvironmentId }) {
+function Host({ id, ...target }: HostProps) {
   const enabled = useWorkflowEnvironmentIds();
   const update = useUpdateEnvironmentSettings(id);
   if (enabled.includes(id)) return <Definitions id={id} {...target}/>;
@@ -276,6 +361,8 @@ export default function Integrations(props: Target & { close: () => void }) {
         {environments.map(h => <option key={h.environmentId} value={h.environmentId} disabled={!connected.includes(h.environmentId)}>{h.label}</option>)}
       </select>
     </label>
-    {id && connected.includes(id) && <Host key={id} id={id} projectId={projectId} roomId={id === initial ? room : undefined}/>}
+    {id && !connected.includes(id) && <p role="alert">Connect to this host to manage reviews.</p>}
+    {id && connected.includes(id) && <Host key={id} close={props.close} reviews={props.reviews}
+      id={id} projectId={projectId} roomId={id === initial ? room : undefined}/>}
   </>;
 }

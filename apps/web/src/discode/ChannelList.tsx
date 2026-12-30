@@ -9,7 +9,7 @@ import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
-import { hasUnseenCompletion, resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
+import { canAttachThread, chatSignal, channelGroupId } from "@t3tools/client-runtime/discode";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { useNavigate } from "@tanstack/react-router";
@@ -25,7 +25,8 @@ import { Fragment, memo, useState, type MouseEvent } from "react";
 import { resolveThreadLastVisitedAt, useSnoozeWakeClock } from "../components/Sidebar.logic";
 import { ThreadGroupIcon } from "../components/ProjectFavicon";
 import { openChannel } from "./directory";
-import { MoveChatDialog } from "./navigation/MoveChatDialog";
+import { useChannelIndex } from "./roomState";
+import { startChatDrag, endChatDrag } from "./navigation/chatDrag";
 import { useActiveRowReveal, type SidebarRouteReveal } from "../components/sidebar/routeReveal";
 import {
   draftTerminalLabel, useDraftTerminalLabels, useSidebarDrafts,
@@ -43,6 +44,7 @@ import { randomUUID } from "../lib/utils";
 import { FolderDialog, type FolderRequest } from "./navigation/FolderDialog";
 import { buildFolders, flattenFolders, folderSnapshot, type Folder } from "./navigation/folders";
 import { NewSubchat, subchatsByParent } from "./navigation/Subchats";
+import { useSidebarOrder } from "./navigation/useSidebarOrder";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
 import {
@@ -54,22 +56,23 @@ const ChannelRow = memo(function ChannelRow(props: {
   active: boolean;
   canStartSubchat: boolean;
   showContext: boolean;
+  canAttach: boolean;
+  reorder: ReturnType<ReturnType<typeof useSidebarOrder>["drag"]> | undefined;
   context: string;
   reveal: ReturnType<typeof useActiveRowReveal> | null;
   navigate: (ref: ScopedThreadRef) => void;
-  menu: ReturnType<typeof useChannelActions>;
+  menu: ReturnType<typeof useChannelActions>["menu"];
 }) {
   const { thread, active, reveal, navigate, menu, context } = props;
   const gt = useGT();
   const key = channelKey(thread);
   const localVisit = useUiStateStore((s) => s.threadLastVisitedAtById[key]);
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localVisit);
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
-  const unread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const state = status === "ready" ? (unread ? "unread" : null) : status;
+  const { state, unread } = chatSignal([thread], () => lastVisitedAt);
   const title = thread.title || gt`New thread`;
   const label = [title, context, thread.branch, state].filter(Boolean).join(" · ");
   const side = thread.lineage.sideChat === true;
+  const attach = props.canAttach && canAttachThread(thread);
   const Icon = side ? CornerDownRightIcon : thread.pinnedAt ? PinIcon : MessageSquareIcon;
   const showMenu = (event: MouseEvent) => void menu(event, thread);
   return (
@@ -78,6 +81,16 @@ const ChannelRow = memo(function ChannelRow(props: {
       data-active={active}
       data-unread={unread}
       data-subchat={side}
+      {...props.reorder}
+      draggable={!!props.reorder || attach}
+      onDragStart={(event) => {
+        props.reorder?.onDragStart(event);
+        if (attach) startChatDrag(event, channelRef(thread));
+      }}
+      onDragEnd={() => {
+        props.reorder?.onDragEnd();
+        endChatDrag();
+      }}
       onContextMenu={showMenu}
       onKeyDown={openContextMenuFromKeyboard}
     >
@@ -147,6 +160,7 @@ function DraftRow(props: {
 
 export function ChannelList(props: {
   project: SidebarProjectSnapshot | null;
+  startChat: (() => void) | null;
   threads: readonly Channel[];
   threadRef: ScopedThreadRef | null;
   routeRef: ScopedThreadRef | null;
@@ -159,7 +173,10 @@ export function ChannelList(props: {
   closeDrawer: () => void;
   hideDrawer: () => void;
 }) {
-  const { project, threads, threadRef, draftId, routeReveal, projectLabels, startInFolder, closeDrawer } = props;
+  const { project, threadRef, draftId, routeReveal, projectLabels, startInFolder, closeDrawer } = props;
+  const books = useChannelIndex(props.checkout ? [scopedProjectKey(props.checkout)] : null);
+  const threads = props.threads.filter(thread => !books.get(scopedProjectKey(thread))?.some(book => book.contains(thread)));
+  const sessions = useComposerDraftStore(s => s.draftThreadsByThreadKey);
   const gt = useGT();
   const navigate = useNavigate();
   const activeKey = props.inRoom ? null : threadRef ? scopedThreadKey(threadRef) : draftId ? `draft:${draftId}` : null;
@@ -199,18 +216,27 @@ export function ChannelList(props: {
   const terminals = useDraftTerminalLabels();
   const { draftIds, routeDraftComposer } = useSidebarDrafts(scopedProjectKeys, draftId, terminals);
   const activeDraft = useComposerDraftStore((s) => draftId ? s.getDraftSession(draftId) : null);
-  const drafts = draftId && activeDraft && !activeDraft.promotedTo &&
+  const candidates = draftId && activeDraft && !activeDraft.promotedTo &&
     !draftIds.includes(draftId) &&
     (!scopedProjectKeys || scopedProjectKeys.has(scopedProjectKey(activeDraft)))
       ? [draftId, ...draftIds]
       : draftIds;
+  const drafts = candidates.filter(id => {
+    const session = sessions[id];
+    return !session?.group || !books.get(scopedProjectKey(session))?.some(book =>
+      Object.keys(book.rooms).some(key => channelGroupId(key) === session.group?.id));
+  });
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [editing, setEditing] = useState<FolderRequest | null>(null);
-  const [moving, setMoving] = useState<Channel | null>(null);
   const { roots, ungrouped } = buildFolders([...list.pinnedThreads, ...list.activeThreads]);
   const displayed = flattenFolders(roots, collapsed, activeKey, channelKey);
   const channels = [...displayed.flatMap((f) => f.shown), ...ungrouped];
-  const subchats = subchatsByParent(threads);
+  const { ordered: sideChats, drag: dragSideChat } = useSidebarOrder(
+    "discode.sideChats.order.v1",
+    threads.filter((thread) => thread.lineage.sideChat && !thread.archivedAt),
+    channelKey,
+  );
+  const subchats = subchatsByParent(sideChats);
   const open = useStableCallback((ref: ScopedThreadRef) => {
     closeDrawer();
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
@@ -230,8 +256,8 @@ export function ChannelList(props: {
   }
   const focusedKey = props.inRoom ? null : sideKey && rows.has(sideKey) ? sideKey : routeKey && rows.has(routeKey) ? routeKey : activeKey;
   useChannelShortcuts(threadRef, focusedKey, rows);
-  const menu = useChannelActions(activeKey, channels, open, setMoving);
-  const renderChannel = (thread: Channel) => {
+  const { menu, moveDialog } = useChannelActions(activeKey, channels, open);
+  const renderChannel = (thread: Channel, parentKey?: string) => {
     const key = channelKey(thread);
     return (
       <ChannelRow
@@ -239,6 +265,8 @@ export function ChannelList(props: {
         thread={thread}
         context={projectLabels.get(scopedProjectKey(thread)) ?? ""}
         showContext={!project && !thread.lineage.sideChat}
+        canAttach={!!project && !!props.startChat}
+        reorder={parentKey ? dragSideChat(key, parentKey) : undefined}
         active={key === focusedKey}
         canStartSubchat={key === activeKey && key === routeKey}
         reveal={key === activeKey ? reveal : null}
@@ -252,7 +280,7 @@ export function ChannelList(props: {
     return (
       <Fragment key={key}>
         {renderChannel(thread)}
-        {subchats.get(key)?.map(renderChannel)}
+        {subchats.get(key)?.map((side) => renderChannel(side, key))}
       </Fragment>
     );
   };
@@ -281,7 +309,7 @@ export function ChannelList(props: {
 
   return (
     <>
-      {moving && <MoveChatDialog thread={moving} close={() => setMoving(null)} />}
+      {moveDialog}
       {editing && (
         <FolderDialog
           request={editing}
@@ -343,9 +371,11 @@ export function ChannelList(props: {
           {shown.map(renderRow)}
         </section>
       ))}
-      {(ungrouped.length > 0 || roots.size === 0) && (
-        <div className="dc-section">{roots.size ? gt`Ungrouped chats` : gt`Chats`}</div>
-      )}
+      <div className="dc-section">
+        <span className="flex-1">{roots.size ? gt`Ungrouped chats` : gt`Chats`}</span>
+        {props.startChat && <button type="button" className="dc-icon" title={gt`New chat`}
+          aria-label={gt`New chat`} onClick={props.startChat}><PlusIcon /></button>}
+      </div>
       {ungrouped.map(renderRow)}
       {roots.size === 0 && ungrouped.length === 0 && (
         <p className="dc-hint">{gt`No active chats. Start a new chat above.`}</p>

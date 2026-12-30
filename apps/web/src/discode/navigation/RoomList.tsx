@@ -1,175 +1,457 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import {
+  channelGroupId,
+  canAttachThread,
+  channelMembership,
+  chatSignal,
+} from "@t3tools/client-runtime/discode";
 import { useGT } from "gt-react";
 import {
-  CheckCheckIcon, ChevronDownIcon, EllipsisIcon, FolderIcon, HashIcon, ListTreeIcon,
-  PlusIcon, RefreshCwIcon, UsersIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  EllipsisIcon,
+  HashIcon,
+  ListTreeIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  XIcon,
 } from "lucide-react";
-import { useState, type MouseEvent, type ReactNode } from "react";
-
+import { useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { openContextMenuFromKeyboard } from "../../contextMenuSource";
-import { chooseAction } from "../channelActions";
-import { openChannel, useChannelDirectory } from "../directory";
-import { childPath, inBranch } from "./folders";
+import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
+import { useUiStateStore } from "../../uiStateStore";
+import { useScratchProject } from "../../hooks/useScratchProject";
+import { randomUUID } from "../../lib/utils";
+import { readThreadShell } from "../../state/entities";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { discardComposerDraft } from "../../lib/discardComposerDraft";
+import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
+import { channelKey, channelRef, chooseAction, useChatMenu, type Channel } from "../channelActions";
+import { publishChannel } from "../channelSync";
+import { openChannel, selectChat, useChannelDirectory, type ChannelTarget, type ChannelView } from "../directory";
+import { folderPath } from "./folders";
+import { draggedChat, endChatDrag } from "./chatDrag";
+import { useChannelChatOrder, useSidebarOrder } from "./useSidebarOrder";
 
 type Room = ReturnType<typeof useChannelDirectory>["channels"][number];
 
-interface Node {
-  key: string;
-  name: string;
-  path: string;
-  room: Room | null;
-  children: Map<string, Node>;
-}
-
-function roomTree(rooms: readonly Room[]) {
-  const roots = new Map<string, Node>();
-  for (const room of rooms) {
-    let children = roots;
-    let path = "";
-    const parts = room.name.split(" / ");
-    for (const [depth, name] of parts.entries()) {
-      path = childPath(path, name);
-      const leaf = depth === parts.length - 1;
-      const primary = JSON.stringify([path]);
-      const key = leaf && children.get(primary)?.room ? JSON.stringify([path, room.id]) : primary;
-      let node = children.get(key);
-      if (!node) {
-        node = { key, name, path, room: null, children: new Map() };
-        children.set(key, node);
-      }
-      if (leaf) node.room = room;
-      children = node.children;
-    }
-  }
-  return roots;
-}
-
-export function RoomList({ project, activeId, shared, closeDrawer }: {
+export function RoomList({
+  project,
+  activeChannel,
+  serverKey,
+  closeDrawer,
+}: {
   project: ScopedProjectRef;
-  activeId: string | undefined;
-  shared: boolean;
+  activeChannel: ChannelTarget | null;
+  serverKey: string;
   closeDrawer: () => void;
 }) {
   const gt = useGT();
-  const { channels, ready, error, refresh } = useChannelDirectory(project);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
-  const current = channels.find((room) => room.id === activeId);
-  const visible = channels.filter((room) => !room.archived);
-  const launch = (view: "conversation" | "plans" | "directory" | "create" | "settle", node?: Node) => {
-    closeDrawer();
-    if (view === "create") {
-      openChannel(project, undefined, view, node ? childPath(node.path, "") : undefined);
-    } else {
-      const selected = view === "directory" ? undefined : node?.room ?? (view === "settle" ? current : undefined);
-      openChannel(project, selected?.id, view, selected?.name);
-    }
+  const { channels, rooms, threads, ready, error, refresh, shared, pending, save } =
+    useChannelDirectory(project);
+  const { shownTarget } = useShownThreadRouteTarget();
+  const { menu: chatMenu, moveDialog, actions, succeeded } = useChatMenu();
+  const sessions = useComposerDraftStore((s) => s.draftThreadsByThreadKey);
+  const selectedThread =
+    shownTarget?.kind === "server"
+      ? shownTarget.threadRef.threadId
+      : shownTarget?.kind === "draft"
+        ? sessions[shownTarget.draftId]?.threadId
+        : undefined;
+  const section = useRef<HTMLElement>(null);
+  const [hovered, hover] = useState<string | null>(null);
+  const visits = useUiStateStore((s) => s.threadLastVisitedAtById);
+  const { openScratchProject } = useScratchProject();
+  const [text, setText] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const name = folderPath(text ?? "");
+  const duplicate = name && channels.some((room) => room.name.toLowerCase() === name.toLowerCase());
+  const begin = () => {
+    setText(text ?? "");
+    input.current?.focus();
+    if (!shared && text === null) void openScratchProject(project.environmentId);
   };
-  const menu = async (event: MouseEvent, node: Node) => {
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const { ordered: visible, drag } = useSidebarOrder(
+    "discode.channels.order.v1." + serverKey,
+    channels.filter((room) => !room.archived),
+    (room) => room.id,
+  );
+  const launch = (view: ChannelView, room?: Room, chatId?: string) => {
+    closeDrawer();
+    openChannel(project, room?.id, view, room?.name, chatId);
+  };
+  const menu = async (event: MouseEvent, room: Room) => {
     const action = await chooseAction(event, [
-      { id: "conversation", label: gt`Open channel` },
-      { id: "plans", label: gt`Workplans` },
-      { id: "settle", label: gt`Bulk settle…` },
-      { id: "create", label: gt`New subchannel…`, separatorBefore: true },
+      { id: "new", label: gt`New chat` },
+      { id: "chats", label: gt`Chats` },
+      { id: "tasks", label: gt`Tasks` },
+      { id: "settle", label: gt`Bulk settle…`, separatorBefore: true },
       { id: "directory", label: gt`Channel directory…` },
     ]);
-    if (action === "create" || action === "plans" || action === "conversation" ||
-        action === "directory" || action === "settle") launch(action, node);
+    if (action === "directory") launch(action);
+    if (action === "chats" || action === "tasks" || action === "settle" || action === "new")
+      launch(action, room);
   };
-  const toggle = (key: string) => setCollapsed((previous) => {
-    const next = new Set(previous);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  });
-  const renderTree = (nodes: Map<string, Node>, depth = 0): ReactNode =>
-    [...nodes.values()].map((node) => {
-      const room = node.room;
-      const open = !collapsed.has(node.key);
-      const active = room && room.id === activeId;
-      const branch = !!current && inBranch(current.name, node.path);
-      const label = room ? [
-        room.name, gt`Open items · ${{ count: room.openItems }}`, gt`Members · ${{ count: room.members }}`,
-      ].join(" · ") : node.path;
-      return (
-        <div key={node.key}>
-          <div
-            className="dc-room-row"
-            data-current={active || (!open && branch)}
-            style={{ paddingInlineStart: `${Math.min(depth, 5) * 0.6}rem` }}
-            onKeyDown={room ? openContextMenuFromKeyboard : undefined}
-            onContextMenu={room ? (event) => void menu(event, node) : undefined}
-          >
-            {node.children.size > 0 && (
-              <button type="button" className="dc-room-toggle" aria-expanded={open}
-                aria-label={node.path} onClick={() => toggle(node.key)}>
-                <ChevronDownIcon size={13} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="dc-room-name"
-              title={label}
-              aria-label={label}
-              aria-current={active ? "page" : undefined}
-              aria-expanded={!room ? open : undefined}
-              onClick={() => room ? launch("conversation", node) : toggle(node.key)}
-            >
-              {room ? <HashIcon size={16} /> : <FolderIcon size={15} />}
-              <span dir="auto">{node.name}</span>
-              {room && room.openItems > 0 ?
-                <strong>{room.openItems}</strong> :
-                room && room.members > 0 && <small><UsersIcon size={11} />{room.members}</small>}
-            </button>
-            {room ? (
-              <button type="button" className="dc-icon" aria-label={gt`Channel options`}
-                onClick={(event) => void menu(event, node)}>
-                <EllipsisIcon />
-              </button>
-            ) : (
-              <button type="button" className="dc-icon" aria-label={gt`New subchannel`}
-                onClick={() => launch("create", node)}>
-                <PlusIcon />
-              </button>
-            )}
-          </div>
-          {open && node.children.size > 0 && renderTree(node.children, depth + 1)}
-        </div>
-      );
+  const toggle = (key: string) =>
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(key)) next.add(key);
+      return next;
     });
+  const chatDrop = (room: Room) => ({
+    "data-attach": hovered === room.id,
+    onDragOver(event: DragEvent) {
+      const ref = draggedChat(event);
+      if (
+        !ref ||
+        ref.environmentId !== project.environmentId ||
+        !threads.has(ref.threadId) ||
+        !ready ||
+        pending
+      )
+        return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      if (hovered !== room.id) hover(room.id);
+    },
+    onDragLeave(event: DragEvent) {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) hover(null);
+    },
+    async onDrop(event: DragEvent) {
+      const ref = draggedChat(event);
+      hover(null);
+      if (!ref) return;
+      event.preventDefault();
+      endChatDrag();
+      const thread = readThreadShell(ref);
+      const destination = rooms[room.id];
+      if (
+        !ready ||
+        pending ||
+        !destination ||
+        destination.archived ||
+        !thread ||
+        thread.environmentId !== project.environmentId ||
+        thread.projectId !== project.projectId ||
+        !canAttachThread(thread) ||
+        channelMembership(rooms)(thread)
+      )
+        return;
+      if (
+        (await save(
+          { ...destination, linked: [...(destination.linked ?? []), thread.id] },
+          room.id,
+        )) &&
+        section.current
+      ) {
+        if (collapsed.has(room.id)) toggle(room.id);
+        launch("conversation", room, thread.id);
+      }
+    },
+  });
   return (
-    <section className="dc-rooms" aria-label={gt`Project channels`}>
+    <section ref={section} className="dc-rooms" aria-label={gt`Project channels`}>
+      {moveDialog}
       <div className="dc-section">
         <button type="button" title={gt`Channel directory`} onClick={() => launch("directory")}>
-          <ListTreeIcon />{gt`Channels`}<small>{visible.length}</small>
+          <ListTreeIcon />
+          {gt`Channels`}
+          <small>{visible.length}</small>
         </button>
-        <button type="button" className="dc-icon" title={gt`Refresh channels`}
-          aria-label={gt`Refresh channels`} onClick={() => refresh()}>
+        <button
+          type="button"
+          className="dc-icon"
+          title={gt`Refresh channels`}
+          aria-label={gt`Refresh channels`}
+          onClick={() => {
+            if (!shared && text !== null) void openScratchProject(project.environmentId);
+            refresh();
+            window.dispatchEvent(new Event("discode:retry-sync"));
+          }}
+        >
           <RefreshCwIcon />
         </button>
-        <button type="button" className="dc-icon" title={gt`Create channel`}
-          aria-label={gt`Create channel`} onClick={() => launch("create")}>
+        <button
+          type="button"
+          className="dc-icon"
+          title={gt`Create channel`}
+          aria-label={gt`Create channel`}
+          aria-expanded={text !== null}
+          onClick={begin}
+        >
           <PlusIcon />
         </button>
       </div>
-      {!shared ? (
-        <button type="button" className="dc-tool dc-new-room" onClick={() => launch("create")}>
-          <PlusIcon />{gt`Set up project channels`}
-        </button>
-      ) : error ? <p className="dc-hint" role="alert">{error}</p> :
-        !ready ? <p className="dc-hint">{gt`Loading channels…`}</p> :
+      {text !== null && (
+        <form
+          className="dc-create"
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || saving || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setText(null);
+          }}
+          onSubmit={async (event) => {
+            event.preventDefault();
+            if (!name || duplicate || !ready || pending || saving) return;
+            const id = "group-" + randomUUID();
+            setSaving(true);
+            try {
+              if (!(await save({ name, members: [], items: [] }, id))) return;
+              publishChannel(serverKey, project, id, name);
+              if (!input.current) return;
+              setText(null);
+              closeDrawer();
+              openChannel(project, id, "conversation", name);
+            } finally {
+              setSaving(false);
+            }
+          }}
+        >
+          <div>
+            <HashIcon size={15} />
+            <input
+              autoFocus
+              ref={input}
+              placeholder={gt`Channel name`}
+              aria-label={gt`Channel name`}
+              aria-invalid={!!duplicate}
+              value={text}
+              maxLength={80}
+              readOnly={saving}
+              onChange={(event) => setText(event.target.value)}
+            />
+            <button
+              type="submit"
+              className="dc-icon"
+              aria-label={gt`Create channel`}
+              disabled={!name || !!duplicate || !ready || pending || saving}
+            >
+              <CheckIcon />
+            </button>
+            <button
+              type="button"
+              className="dc-icon"
+              aria-label={gt`Cancel`}
+              disabled={saving}
+              onClick={() => setText(null)}
+            >
+              <XIcon />
+            </button>
+          </div>
+          {duplicate && <p role="alert">{gt`That channel already exists.`}</p>}
+        </form>
+      )}
+      {error ? (
+        <p className="dc-hint" role="alert">
+          {error}
+        </p>
+      ) : (shared || text !== null) && !ready ? (
+        <p className="dc-hint">{gt`Loading channels…`}</p>
+      ) : (
+        text === null &&
         visible.length === 0 && (
-          <button type="button" className="dc-tool dc-new-room" onClick={() => launch("create")}>
-            <PlusIcon />{gt`Create channel`}
+          <button type="button" className="dc-tool dc-new-room" onClick={begin}>
+            <PlusIcon />
+            {gt`Create channel`}
           </button>
-        )}
-      {renderTree(roomTree(visible))}
-      <div className="dc-tools">
-        <button type="button" className="dc-tool" onClick={() => launch("directory")}>
-          <ListTreeIcon />{gt`Directory`}
-        </button>
-        <button type="button" className="dc-tool" onClick={() => launch("settle")}>
-          <CheckCheckIcon />{gt`Bulk settle`}
-        </button>
-      </div>
+        )
+      )}
+      {visible.map((room) => {
+        const open = !collapsed.has(room.id);
+        const current = activeChannel?.roomId === room.id;
+        const selected = current ? selectedThread : null;
+        const drafts = Object.values(sessions).filter(
+          (session) =>
+            !session.promotedTo &&
+            session.environmentId === project.environmentId &&
+            session.projectId === project.projectId &&
+            session.group?.id === channelGroupId(room.id) &&
+            !threads.has(session.threadId),
+        );
+        const rows = room.rows.filter((row) => !row.settled).map((row) => row.thread);
+        const signal = (items: typeof rows) =>
+          chatSignal(items, (thread) =>
+            resolveThreadLastVisitedAt(thread.lastVisitedAt, visits[channelKey(thread)]),
+          );
+        const collapsedSignal = open ? null : signal(rows);
+        return (
+          <div key={room.id} {...chatDrop(room)}>
+            <div {...drag(room.id)}>
+              <div
+                className="dc-room-row"
+                data-current={current && !open}
+                data-unread={collapsedSignal?.unread}
+                onKeyDown={openContextMenuFromKeyboard}
+                onContextMenu={(event) => void menu(event, room)}
+              >
+                <button
+                  type="button"
+                  className="dc-room-toggle"
+                  aria-expanded={open}
+                  aria-label={room.name}
+                  onClick={() => toggle(room.id)}
+                >
+                  <ChevronDownIcon size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="dc-room-name"
+                  title={room.name}
+                  onClick={() => {
+                    if (!open) toggle(room.id);
+                    launch("conversation", room);
+                  }}
+                >
+                  <HashIcon size={16} />
+                  <span dir="auto">{room.name}</span>
+                  {collapsedSignal?.state && (
+                    <i className="dc-signal" data-status={collapsedSignal.state} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="dc-icon"
+                  aria-label={gt`New chat`}
+                  title={gt`New chat`}
+                  onClick={() => {
+                    if (!open) toggle(room.id);
+                    launch("new", room);
+                  }}
+                >
+                  <PlusIcon />
+                </button>
+                <button
+                  type="button"
+                  className="dc-icon"
+                  aria-label={gt`Channel options`}
+                  onClick={(event) => void menu(event, room)}
+                >
+                  <EllipsisIcon />
+                </button>
+              </div>
+              <RoomChats
+                project={project}
+                roomId={room.id}
+                open={open}
+                selected={selected}
+                draftIds={drafts.map((draft) => draft.threadId)}
+                threads={rows}
+                signal={signal}
+                launch={(view, id) => launch(view, room, id)}
+                menu={(event, thread, next) =>
+                  chatMenu(event, thread, {
+                    navigate: (ref) => launch("conversation", room, ref.threadId),
+                    disableTriage: pending,
+                    settle: async () => {
+                      if (!succeeded(await actions.settleThread(channelRef(thread)))) return;
+                      if (activeChannel && selected === thread.id) selectChat(activeChannel, next);
+                    },
+                  })
+                }
+              />
+            </div>
+          </div>
+        );
+      })}
     </section>
   );
+}
+
+function RoomChats({
+  project,
+  roomId,
+  open,
+  selected,
+  draftIds,
+  threads,
+  signal,
+  launch,
+  menu,
+}: {
+  project: ScopedProjectRef;
+  roomId: string;
+  open: boolean;
+  selected: ThreadId | null | undefined;
+  draftIds: ThreadId[];
+  threads: Channel[];
+  signal: (items: Channel[]) => ReturnType<typeof chatSignal>;
+  launch: (view: "new" | "conversation", id?: ThreadId) => void;
+  menu: (event: MouseEvent, thread: Channel, next?: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const { ordered, drag } = useChannelChatOrder(
+    project,
+    roomId,
+    [
+      ...draftIds.map((id) => ({ id, thread: null })),
+      ...threads.map((thread) => ({ id: thread.id, thread })),
+    ],
+    (row) => row.id,
+  );
+  if (!open) return null;
+  const items = ordered.length ? ordered : [{ id: undefined, thread: null }];
+  return items.map(({ id, thread }) => {
+    const status = thread ? signal([thread]) : null;
+    const title = thread?.title || gt`New chat`;
+    const label = status?.state ? title + " · " + status.state : title;
+    const current = !!id && selected === id;
+    const openChat = () => launch(thread ? "conversation" : "new", id);
+    const showMenu = async (event: MouseEvent) => {
+      if (thread) {
+        const next = ordered.find((item) => item.thread && item.id !== id);
+        return menu(event, thread, next?.id);
+      }
+      if (!id) return;
+      const action = await chooseAction(event, [
+        { id: "open", label: gt`Open thread` },
+        { id: "discard", label: gt`Discard draft`, separatorBefore: true },
+      ]);
+      const store = useComposerDraftStore.getState();
+      const draftId = store.getDraftIdByRef({ environmentId: project.environmentId, threadId: id });
+      if (!draftId || store.getDraftSession(draftId)?.promotedTo) return;
+      if (action === "open") openChat();
+      if (action === "discard") discardComposerDraft(draftId);
+    };
+    return (
+      <div
+        key={id ?? "new"}
+        {...(id ? drag(id) : {})}
+        className="dc-room-row ps-6 text-xs"
+        data-current={current}
+        data-unread={status?.unread}
+        onContextMenu={id ? showMenu : undefined}
+        onKeyDown={id ? openContextMenuFromKeyboard : undefined}
+      >
+        <button
+          type="button"
+          className="dc-room-name"
+          title={label}
+          aria-label={label}
+          aria-current={current ? "page" : undefined}
+          onClick={openChat}
+        >
+          <MessageSquareIcon size={13} />
+          <span dir="auto">{title}</span>
+          {status?.state && <i className="dc-signal" data-status={status.state} />}
+        </button>
+        {id && (
+          <button
+            type="button"
+            className="dc-icon dc-more"
+            aria-label={gt`Thread actions for ${{ title }}`}
+            title={gt`Thread actions`}
+            aria-haspopup="menu"
+            onClick={showMenu}
+          >
+            <EllipsisIcon />
+          </button>
+        )}
+      </div>
+    );
+  });
 }

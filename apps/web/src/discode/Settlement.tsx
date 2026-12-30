@@ -1,3 +1,4 @@
+import { roomChats } from "@t3tools/client-runtime/discode";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
@@ -36,8 +37,9 @@ export default function Settlement({ project, roomId, room, save, threads, runs,
     ...room.items.flatMap(p => [...(p.previousRuns ?? []), ...(p.runId ? [p.runId] : [])])]);
   const folder = threads.find(t => t.group && "group-" + t.group.id === roomId)?.group;
   const descendant = (t: EnvironmentThreadShell) => !!folder && !!t.group && t.group.name.startsWith(folder.name + " / ");
+  const participants = new Set(roomChats(room).flatMap(c => [...c.members, ...(c.past ?? [])].map(m => m.threadId)));
   const implicit = (t: EnvironmentThreadShell) => (nested && descendant(t)) || (t.group && "group-" + t.group.id === roomId) ||
-    "chat-" + t.id === roomId || room.members.some(m => m.threadId === t.id) ||
+    "chat-" + t.id === roomId || participants.has(t.id) ||
     (t.workflowRun && associated.has(t.workflowRun.runId));
   const isLinked = (t: EnvironmentThreadShell) => implicit(t) || room.linked?.includes(t.id);
   const chats = threads.filter(t => !t.archivedAt && isLinked(t));

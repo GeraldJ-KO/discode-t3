@@ -1,3 +1,4 @@
+import { MessageCopyButton } from "../../components/chat/MessageCopyButton";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useEffect, useRef, useState } from "react";
 import type { Post } from "./archive";
@@ -7,14 +8,13 @@ interface Props {
   id: EnvironmentId;
   cwd: string;
   legacy: Legacy;
-  quote: (text: string) => void;
 }
 
 export default function Timeline(props: Props) {
   return <Reader key={JSON.stringify([props.id, props.cwd, props.legacy.digest])} {...props} />;
 }
 
-function Reader({ id, cwd, legacy, quote }: Props) {
+function Reader({ id, cwd, legacy }: Props) {
   const [page, setPage] = useState(0);
   const [posts, setPosts] = useState<readonly Post[]>([]);
   const [term, setTerm] = useState("");
@@ -121,11 +121,8 @@ function Reader({ id, cwd, legacy, quote }: Props) {
         <div className="dc-line dc-wrap">
           <strong>{post.authorName}</strong>
           <small className="dc-fill">{post.createdAt}{post.pinned && " · Pinned"}</small>
-          <button type="button" className="dc-subtle" onClick={() => {
-            const text = [post.authorName + " · " + post.createdAt, post.content,
-              ...(post.attachments?.map((file) => "Attachment · " + file.name) ?? [])].join("\n");
-            quote(text.split(/\r?\n/).map(line => "> " + line).join("\n") + "\n\n");
-          }}>Quote</button>
+          <MessageCopyButton text={[post.authorName + " · " + post.createdAt, post.content,
+            ...(post.attachments?.map(file => file.name) ?? [])].join("\n")} />
         </div>
         {post.replyToMessageId && <button className="dc-subtle" disabled={!!status}
           onClick={() => {

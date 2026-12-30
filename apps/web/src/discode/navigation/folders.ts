@@ -17,8 +17,6 @@ export interface Folder {
   members: Channel[];
 }
 
-export type ProjectKeys = ReadonlyMap<string, string>;
-
 // Only the spaced separator has structural meaning in stored names. This keeps
 // existing native groups like "CI/CD" and repository paths intact.
 const separator = " / ";

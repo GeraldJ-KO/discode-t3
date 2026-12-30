@@ -181,6 +181,19 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
+        if (
+          input.reopen &&
+          shell.archivedAt !== null &&
+          shell.workflowRun?.workflow === input.origin.workflow
+        ) {
+          yield* threads
+            .dispatch({
+              type: "thread.unarchive",
+              commandId: CommandId.make(id + ":reopen"),
+              threadId,
+            })
+            .pipe(Effect.mapError(failed("Could not reopen the workflow thread")));
+        }
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,

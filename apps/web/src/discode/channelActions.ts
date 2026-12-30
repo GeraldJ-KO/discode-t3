@@ -40,6 +40,7 @@ import { readEnvironmentThreadGroupsEnabled, readThreadShell } from "../state/en
 import { usePagePanelRef } from "../state/pagePanel";
 import { readEnvironmentScope } from "../state/session";
 import { threadTriagePermitted } from "../state/use-orchestration-command";
+import { useMoveChatDialog } from "./navigation/MoveChatDialog";
 
 export type Channel = EnvironmentThreadShell;
 
@@ -112,26 +113,10 @@ export function useChannelActions(
   activeKey: string | null,
   openChannels: readonly Channel[],
   navigate: (ref: ScopedThreadRef) => void,
-  moveChat: (thread: Channel) => void,
 ) {
-  const gt = useGT();
-  const messages = useMessages();
   const router = useRouter();
-  const actions = useThreadActions();
+  const { menu, moveDialog, actions, succeeded } = useChatMenu();
   const start = useNewThreadHandler();
-  const setGroups = useSetThreadGroups();
-  const confirmArchive = useClientSettings((s) => s.confirmThreadArchive);
-  const succeeded = (result: AtomCommandResult<unknown, unknown>) => {
-    if (result._tag === "Success") return true;
-    if (!isAtomCommandInterrupted(result)) {
-      toastManager.add({
-        type: "error",
-        title: gt`Thread action failed`,
-        description: atomCommandFailureMessage(result, messages),
-      });
-    }
-    return false;
-  };
 
   // Snapshot the ordering before an optimistic send, settle or snooze changes it.
   const planAdvance = useStableCallback((ref: ScopedThreadRef, wrap = false) => {
@@ -183,7 +168,40 @@ export function useChannelActions(
     };
   }, [park, planAdvance]);
 
-  return useStableCallback(async (event: MouseEvent, thread: Channel) => {
+  const showMenu = useStableCallback((event: MouseEvent, thread: Channel) =>
+    menu(event, thread, { navigate, settle: () => park(channelRef(thread)) }),
+  );
+  return { menu: showMenu, moveDialog };
+}
+
+interface ChatMenuOptions {
+  navigate: (ref: ScopedThreadRef) => void;
+  settled?: boolean;
+  settle: () => void;
+  reopen?: () => void;
+  disableTriage?: boolean;
+}
+
+export function useChatMenu() {
+  const gt = useGT();
+  const messages = useMessages();
+  const actions = useThreadActions();
+  const setGroups = useSetThreadGroups();
+  const { moveChat, moveDialog } = useMoveChatDialog();
+  const confirmArchive = useClientSettings((s) => s.confirmThreadArchive);
+  const succeeded = (result: AtomCommandResult<unknown, unknown>) => {
+    if (result._tag === "Success") return true;
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: gt`Thread action failed`,
+        description: atomCommandFailureMessage(result, messages),
+      });
+    }
+    return false;
+  };
+  const menu = useStableCallback(async (event: MouseEvent, thread: Channel, options: ChatMenuOptions) => {
+    const { navigate, settled = thread.settledOverride === "settled" } = options;
     const { environmentId } = thread;
     const ref = channelRef(thread);
     if (thread.lineage.sideChat) {
@@ -202,9 +220,11 @@ export function useChannelActions(
       if (effectiveSnoozed(thread, { now: new Date().toISOString() })) {
         items.push({ id: "wake", label: gt`Wake up` });
       }
-      items.push(thread.settledOverride === "settled"
-        ? { id: "reopen", label: gt`Reopen` }
-        : { id: "settle", label: gt`Settle` });
+      items.push({
+        id: settled ? "reopen" : "settle",
+        label: settled ? gt`Reopen` : gt`Settle`,
+        disabled: !!options.disableTriage,
+      });
     }
     if (canEdit) {
       items.push(thread.pinnedAt
@@ -230,8 +250,8 @@ export function useChannelActions(
     }
     switch (await chooseAction(event, items)) {
       case "open": return navigate(ref);
-      case "settle": return park(ref);
-      case "reopen": return succeeded(await actions.unsettleThread(ref));
+      case "settle": return options.settle();
+      case "reopen": return options.reopen ? options.reopen() : succeeded(await actions.unsettleThread(ref));
       case "wake": return succeeded(await actions.unsnoozeThread(ref));
       case "pin": return succeeded(await actions.pinThread(ref));
       case "unpin": return succeeded(await actions.confirmAndUnpinThread(ref));
@@ -251,4 +271,5 @@ export function useChannelActions(
       }
     }
   });
+  return { menu, moveDialog, actions, succeeded };
 }

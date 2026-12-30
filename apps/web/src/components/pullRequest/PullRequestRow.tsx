@@ -10,7 +10,8 @@ import {
   PullRequestSpeedActions,
   type PullRequestSpeedActionResult,
 } from "./PullRequestSpeedActions";
-import { memo, type ReactNode, type RefCallback } from "react";
+import { PullRequestRowAction } from "./PullRequestRowAction";
+import { memo, use, type ReactNode, type RefCallback } from "react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
@@ -207,6 +208,7 @@ function PullRequestRowImpl({
   sweeping?: boolean;
   onCloseSweepStart?: (entry: EnvironmentPullRequestEntry, event: PointerEvent) => void;
 }) {
+  const renderAction = use(PullRequestRowAction);
   const m = useMessages();
   const { Icon, providerName, terminology } = getSourceControlPresentationForKind(entry.provider);
   const resolve = useMessages();
@@ -348,6 +350,7 @@ function PullRequestRowImpl({
           layout="page"
         />
       </button>
+      {renderAction?.(entry)}
       {hostActions.size > 0 ? (
         <PullRequestSpeedActions
           entry={entry}

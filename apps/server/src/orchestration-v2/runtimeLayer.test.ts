@@ -5174,6 +5174,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
   it.effect.each([
     { name: "new", outcome: "starting", cancelled: false, recorded: true },
     { name: "continued", outcome: "starting", cancelled: false, recorded: true },
+    { name: "reopened", outcome: "starting", cancelled: false, recorded: true },
     { name: "unrecorded", outcome: "starting", cancelled: false, recorded: false },
     { name: "cancelled", outcome: "cancelled", cancelled: true, recorded: true },
     { name: "cancelled-unrecorded", outcome: "cancelled", cancelled: true, recorded: false },
@@ -5206,6 +5207,16 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
             threadId: continuedThreadId,
             projectId,
             title: "Workflow resend",
+            ...(kind === "reopened"
+              ? {
+                  workflowRun: {
+                    environmentId: EnvironmentId.make("runtime-layer-test"),
+                    workflow: "resend",
+                    runId: "previous-review",
+                    step: "step",
+                  },
+                }
+              : {}),
             modelSelection,
             runtimeMode: "full-access",
             interactionMode: "default",
@@ -5213,8 +5224,16 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
             worktreePath: null,
           });
         }
+        if (kind === "reopened") {
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            threadId: continuedThreadId,
+            commandId: CommandId.make(`${continuedThreadId}:archive`),
+          });
+        }
         const step = {
           key: `${runId}/step/0`,
+          reopen: kind === "reopened",
           origin: { runId, workflow: "resend", step: "step" },
           title: "Step",
           prompt: "Do the step.",
@@ -5234,6 +5253,10 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent steps", (it) => {
         });
         yield* store.stepStarted(runId, "step", "agent", agentMessageId(step.key));
         const turn = yield* agents.start(step);
+        if (kind === "reopened") {
+          assert.equal(turn.threadId, continuedThreadId);
+          assert.equal((yield* orchestrator.getThreadShell(continuedThreadId))?.archivedAt, null);
+        }
         if (recorded) yield* store.stepThread(runId, "step", turn.threadId, null, turn.turnId);
         if (cancelled) yield* store.runEnded(runId, "cancelled", null, null);
         const threadId = ThreadId.make(turn.threadId);

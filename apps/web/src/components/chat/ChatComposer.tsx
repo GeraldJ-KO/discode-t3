@@ -115,6 +115,7 @@ import {
   use,
   useEffect,
   useEffectEvent,
+  useContext,
   useId,
   useImperativeHandle,
   useLayoutEffect,
@@ -172,6 +173,7 @@ import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threa
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
+import { NamedModels } from "./ThreadExtras";
 import { useComposerMenuItems } from "./useComposerMenuItems";
 import { useComposerMultilinePrompt } from "./useComposerMultilinePrompt";
 import {
@@ -668,7 +670,7 @@ export interface ChatComposerProps {
   onProviderModelSelect: (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: { focusComposer?: boolean },
+    options?: { focusComposer?: boolean; preset?: ModelSelection },
   ) => void;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
@@ -2105,6 +2107,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const retainedContextPayloads = useRetainedContextPayloads(composerDraftTargetKey);
 
+  const namedModels = useContext(NamedModels);
   const onPromptChange = (
     nextPrompt: string,
     nextCursor: number,
@@ -2134,6 +2137,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         cursorAdjacentToMention,
       );
       return;
+    }
+    if (textChanged && !fromHistory && namedModels.length && !isLiteralPendingAnswer) {
+      const address = /^\s*@([a-z][a-z0-9_-]{0,31})(?=[:,\s])/i;
+      const name = address.exec(nextPrompt)?.[1]?.toLowerCase();
+      if (name && name !== address.exec(promptRef.current)?.[1]?.toLowerCase()) {
+        const preset = namedModels.find(
+          (entry) => entry.name.toLowerCase() === name,
+        )?.modelSelection;
+        if (
+          preset &&
+          !providerInstanceEntries.some((e) => e.enabled && e.instanceId === preset.instanceId)
+        ) {
+          toastManager.add({
+            type: "warning",
+            title: gt`This provider is not available on this environment.`,
+          });
+        } else if (preset) {
+          const reason = getModelDisabledReason(preset.instanceId, preset.model);
+          if (reason) toastManager.add({ type: "warning", title: reason });
+          else
+            onProviderModelSelect(preset.instanceId, preset.model, {
+              focusComposer: false,
+              preset,
+            });
+        }
+      }
     }
     onTypingGuardDraftChange();
     if (textChanged) props.onPromptEdit();
@@ -2922,7 +2951,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
     if (item.type === "model") {
       if (trigger.kind !== "path") return;
-      const replacement = `${formatComposerModelMention(item.instanceId, item.model)} `;
+      const mention = formatComposerModelMention(item.instanceId, item.model);
+      const address = item.preset && !snapshot.value.slice(0, trigger.rangeStart).trim();
+      const reason = address && getModelDisabledReason(item.instanceId, item.model);
+      if (reason) {
+        toastManager.add({ type: "warning", title: reason });
+        return;
+      }
+      const replacement = item.preset
+        ? address
+          ? `[@${item.preset.name}] `
+          : `[@${item.preset.name} ${mention}] `
+        : mention + " ";
       const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
         snapshot.value,
         trigger.rangeEnd,
@@ -2932,6 +2972,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd),
       });
       if (applied) {
+        if (address && item.preset) {
+          onProviderModelSelect(item.instanceId, item.model, {
+            preset: item.preset.modelSelection,
+          });
+        }
         setComposerHighlightedItemId(null);
       }
       return;

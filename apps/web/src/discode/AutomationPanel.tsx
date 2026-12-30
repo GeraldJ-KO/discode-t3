@@ -216,7 +216,7 @@ export default function AutomationPanel({ close, host, filter = "", environmentI
       {!id || !selectedHost || !connected.includes(id) ? <p>Choose a connected host to inspect its jobs.</p>
         : !enabled.includes(id) ? (
           <div className="dc-box">
-            <p>Enable Workflows in Labs on {selectedHost.label} to use reviews, tickets and workplans. Scheduled tasks work independently.</p>
+            <p>Enable Workflows in Labs on {selectedHost.label} to use reviews, tickets and tasks. Scheduled tasks work independently.</p>
             <button className="dc-primary" onClick={() => { leave(); void navigate({ to: "/settings/labs",
               search: { machine: id } }); }}>Open Labs</button>
           </div>

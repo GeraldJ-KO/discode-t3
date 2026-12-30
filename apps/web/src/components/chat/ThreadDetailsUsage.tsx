@@ -22,7 +22,7 @@ import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, TrendingUpIcon } from "lucide-react";
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
@@ -104,6 +104,7 @@ export function ThreadDetailsUsage({
   );
   const showUsed = useClientSettings((settings) => settings.usageLimitsShowUsed);
   const limitsRef = useRef<HTMLDivElement>(null);
+  const headingId = useId();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
@@ -159,7 +160,7 @@ export function ThreadDetailsUsage({
 
   return (
     <ThreadDetailsSection
-      headingId="thread-details-usage-heading"
+      headingId={headingId}
       title={gt`Usage limits`}
       showHeading={false}
       data-thread-details-compact-rows={

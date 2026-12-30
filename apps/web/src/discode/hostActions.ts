@@ -37,11 +37,16 @@ const launch = node([
   "const args=['workflow','start',p.name,'--base-dir',p.home,'--key',p.key,'--json','--input',JSON.stringify(p.input)]",
   "const opt={encoding:'utf8',stdio:['ignore','pipe','inherit'],timeout:90000}",
   "let raw",
+  // Windows PowerShell passes JSON to the desktop batch launcher using legacy argument quoting.
   "if(process.platform==='win32'){" +
     "const read=name=>'([Environment]::GetEnvironmentVariable('+String.fromCharCode(39)+name+String.fromCharCode(39)+'))';" +
-    "const cmd='& t3 workflow start '+p.name+' --base-dir '+read('DISCODE_HOME')+' --key '+p.key+' --json --input '+read('DISCODE_INPUT');" +
-    "raw=cp.execFileSync('pwsh.exe',['-NoProfile','-NonInteractive','-Command',cmd]," +
-      "{...opt,env:{...process.env,DISCODE_HOME:p.home,DISCODE_INPUT:args.at(-1)}})" +
+    "const cli=path.join(p.home,'bin','t3.cmd');" +
+    "const desktop=p.name.startsWith('discode-github-')&&f.existsSync(cli);" +
+    "const q=String.fromCharCode(34);" +
+    "const input=desktop?args.at(-1).replaceAll(q,String.fromCharCode(92)+q):args.at(-1);" +
+    "const cmd='& '+(desktop?read('DISCODE_CLI'):'t3')+' workflow start '+p.name+' --base-dir '+read('DISCODE_HOME')+' --key '+p.key+' --json --input '+read('DISCODE_INPUT');" +
+    "raw=cp.execFileSync(desktop?'powershell.exe':'pwsh.exe',['-NoProfile','-NonInteractive','-Command',cmd]," +
+      "{...opt,env:{...process.env,DISCODE_HOME:p.home,DISCODE_CLI:cli,DISCODE_INPUT:input}})" +
     "}else raw=cp.execFileSync('t3',args,opt)",
   "const run=JSON.parse(raw.trim()).run",
   "if(run.workflow===p.name&&typeof run.runId==='string'&&/^[a-zA-Z0-9_:-]+$/.test(run.runId)){result=run.runId}else throw Error('Unexpected run')",
@@ -104,9 +109,12 @@ function completion(ref: ScopedThreadRef, terminalId: string, pid: number, ack: 
   });
 }
 
-export function useHostActions(id: EnvironmentId, projectId?: ProjectId) {
+export function useHostActions(id: EnvironmentId, projectId?: ProjectId, fallback?: ScopedThreadRef) {
   const { environments } = useEnvironments();
-  const ref = useTerminalTarget(id, projectId);
+  const selected = useTerminalTarget(id, projectId);
+  const selectedThread = useQuietThreadShell(selected);
+  const ref = fallback && (selectedThread?.projectId !== projectId || selectedThread?.archivedAt ||
+    selectedThread?.workflowRun || selectedThread?.handoff) ? fallback : selected;
   const current = useQuietThreadShell(ref);
   const host = environments.find(item => item.environmentId === id);
   const config = host?.serverConfig?.keybindingsConfigPath ?? "";

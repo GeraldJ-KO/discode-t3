@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { useAgents } from "./agentAddress";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
@@ -26,7 +26,7 @@ interface BoardProps {
   roomId: string;
   room: RoomData;
   save: (next: RoomData) => Promise<boolean>;
-  threads: readonly EnvironmentThreadShell[];
+
   close: () => void;
   pending: boolean;
 }
@@ -36,7 +36,7 @@ const key = (item: PlanItem) => "discode-" + item.id + "-" + item.attempt;
 const ended = (run: WorkflowRun) => ["completed", "stopped", "skipped", "cancelled"].includes(run.status);
 
 export default function Workplans(props: BoardProps) {
-  const { id, room, root, threads, save, pending } = props;
+  const { id, room, root, save, pending } = props;
   const enabled = useWorkflowEnvironmentIds().includes(id);
   const query = useEnvironmentQuery(enabled ? serverEnvironment.workflowsLive({ environmentId: id, input: {} }) : null);
   const definitions = useEnvironmentQuery(enabled ? serverEnvironment.workflowDefinition({ environmentId: id, input: {} }) : null);
@@ -76,11 +76,10 @@ export default function Workplans(props: BoardProps) {
   const [filter, setFilter] = useState("open");
   const saveItem = (item: PlanItem) => save({ ...room, items: room.items.some(p => p.id === item.id)
     ? room.items.map(p => p.id === item.id ? item : p) : [item, ...room.items] });
-  const agents = room.members.flatMap(m => {
-    const source = threads.find(t => t.id === m.threadId);
-    if (!source) return [];
-    return [{ name: m.name, model: source.modelSelection.model, instanceId: source.modelSelection.instanceId }];
-  });
+  const [aliases] = useAgents();
+  const agents = aliases.map(({ name, modelSelection }) => ({
+    name, model: modelSelection.model, instanceId: modelSelection.instanceId,
+  }));
   return <>
     <div className="dc-line dc-wrap">
       <button className="dc-primary" disabled={pending || !!draft} onClick={() => { setBaseline(undefined); edit({

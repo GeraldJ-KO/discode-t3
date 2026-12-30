@@ -1,4 +1,7 @@
-import { EnvironmentId, ProjectId, ThreadId, MessageId, CommandId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { parseScopedProjectKey, scopedProjectKey } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
@@ -8,53 +11,79 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { randomUUID } from "../lib/utils";
 import { useAtomCommand } from "../state/use-atom-command";
 import { projectEnvironment } from "../state/projects";
+import { useProjects } from "../state/entities";
+import { useConnectedEnvironmentIds } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
-import { aliasPattern } from "./agentAddress";
+import { Room, channelMembership, roomChats, type RoomData } from "@t3tools/client-runtime/discode";
+export type { AgentMember, RoomData, PlanItem } from "@t3tools/client-runtime/discode";
 
-const Member = Schema.Struct({ name: Schema.String.check(Schema.isPattern(aliasPattern)), threadId: ThreadId });
-const Assignment = Schema.Struct({
-  name: Schema.String, model: Schema.String, instanceId: Schema.String,
-});
-const Item = Schema.Struct({
-  id: Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,64}$/i)), title: Schema.String, brief: Schema.String,
-  stage: Schema.Literals(["planned", "requested", "review", "done", "cancelled"]),
-  attempt: Schema.Int, runId: Schema.optional(Schema.String),
-  previousRuns: Schema.optional(Schema.Array(Schema.String)),
-  assignees: Schema.Array(Assignment).check(Schema.isMaxLength(6)),
-});
-export const Post = Schema.Struct({
-  id: Schema.String, at: Schema.String, text: Schema.String,
-  to: Schema.Array(Schema.Struct({
-    ...Member.fields, messageId: MessageId, commandId: Schema.optional(CommandId),
-  })).check(Schema.isMaxLength(6)),
-});
-export type ChannelPost = typeof Post.Type;
-const Room = Schema.Struct({
-  posts: Schema.optional(Schema.Array(Post)),
-  pages: Schema.optional(Schema.Array(Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9-]+$/)))),
-  past: Schema.optional(Schema.Array(Member)),
-  name: Schema.optional(Schema.String),
-  archived: Schema.optional(Schema.Boolean),
-  members: Schema.Array(Member).check(Schema.isMaxLength(6)),
-  linked: Schema.optional(Schema.Array(ThreadId)),
-  items: Schema.Array(Item),
-  legacy: Schema.optional(Schema.Struct({
-    channelId: Schema.String, source: Schema.String, digest: Schema.String,
-    pages: Schema.Int, posts: Schema.Int,
-  })),
-});
 const Book = Schema.Struct({
-  version: Schema.Literal(1), environmentId: EnvironmentId, projectId: ProjectId,
+  version: Schema.Literals([1, 2]), environmentId: EnvironmentId, projectId: ProjectId,
   rooms: Schema.Record(Schema.String, Room),
 });
-export type RoomData = typeof Room.Type;
-export type PlanItem = typeof Item.Type;
-export type AgentMember = typeof Member.Type;
 type RoomBook = typeof Book.Type;
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Book));
 const blank: RoomData = { members: [], items: [] };
 const hex = (value: string) => Array.from(new TextEncoder().encode(value),
   b => b.toString(16).padStart(2, "0")).join("");
+const bookPrefix = (id: string) => ".discode/book-" + hex(id) + "-";
+const legacyBook = (id: string) => ".discode/rooms-" + encodeURIComponent(id) + ".json";
+const isBook = (path: string, prefix: string, legacy: string) =>
+  path === legacy || (path.startsWith(prefix) && path.endsWith(".json"));
+
+// All projects needs membership even for channels that haven't been opened this session.
+// Share the directory and file query atoms with the channel view.
+type Membership = { projectId: ProjectId; rooms: RoomBook["rooms"]; contains: ReturnType<typeof channelMembership> };
+const memberships = new WeakMap<object, Membership>();
+export function useStandaloneThreads(threads: readonly EnvironmentThreadShell[], checkout: ScopedProjectRef | null) {
+  const index = useChannelIndex(checkout ? [scopedProjectKey(checkout)] : null);
+  return threads.filter((thread) => !index.get(scopedProjectKey(thread))?.some((book) => book.contains(thread)));
+}
+
+export function useChannelIndex(projectKeys: readonly string[] | null) {
+  const projects = useProjects();
+  const online = useConnectedEnvironmentIds();
+  const keys = JSON.stringify(projectKeys);
+  return useAtomValue(useMemo(() => Atom.make(get => {
+    const byProject = new Map<string, Membership[]>();
+    const scope = JSON.parse(keys) as string[] | null;
+    const refs = scope?.flatMap(key => parseScopedProjectKey(key) ?? []);
+    for (const { environmentId, workspaceRoot: cwd, isScratch } of projects) {
+      if (!isScratch || !online.includes(environmentId)) continue;
+      const patterns = refs?.filter(ref => ref.environmentId === environmentId).map(ref => ({
+        prefix: bookPrefix(ref.projectId), legacy: legacyBook(ref.projectId),
+      }));
+      if (patterns?.length === 0) continue;
+      const root = get(projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: "" } }));
+      if (root._tag !== "Success" || !root.value.entries.some(e => e.kind === "directory" && e.path === ".discode")) continue;
+      const entries = get(projectEnvironment.listEntries({ environmentId, input: { cwd, directoryPath: ".discode" } }));
+      if (entries._tag !== "Success") continue;
+      for (const { kind, path } of entries.value.entries) {
+        if (kind !== "file" || !/^\.discode\/(book-|rooms-).+\.json$/.test(path)) continue;
+        if (patterns && !patterns.some(({prefix,legacy}) => isBook(path,prefix,legacy))) continue;
+        const file = get(projectEnvironment.readFile({ environmentId, input: { cwd, relativePath: path } }));
+        if (file._tag !== "Success" || file.value.truncated || file.value.exists === false) continue;
+        let data = memberships.get(file.value);
+        if (!data) {
+          try {
+            const book = decode(file.value.contents);
+            if (book.environmentId !== environmentId || !isBook(path, bookPrefix(book.projectId), legacyBook(book.projectId))) continue;
+            data = { projectId: book.projectId, rooms: book.rooms, contains: channelMembership(book.rooms) };
+            memberships.set(file.value, data);
+          } catch {
+            // An unreadable book must not hide unrelated native threads.
+            continue;
+          }
+        }
+        const key = scopedProjectKey({ environmentId, projectId: data.projectId });
+        const checks = byProject.get(key) ?? [];
+        checks.push(data);
+        byProject.set(key, checks);
+      }
+    }
+    return byProject;
+  }), [projects, online, keys]));
+}
 
 export function useRoomFiles(environmentId: EnvironmentId | undefined, projectId: ProjectId | undefined, cwd?: string) {
   const root = useEnvironmentQuery(environmentId && cwd ? projectEnvironment.listEntries({
@@ -64,10 +93,10 @@ export function useRoomFiles(environmentId: EnvironmentId | undefined, projectId
   const entries = useEnvironmentQuery(environmentId && cwd && hasDirectory ? projectEnvironment.listEntries({
     environmentId, input: { cwd, directoryPath: ".discode" },
   }) : null);
-  const prefix = ".discode/book-" + hex(projectId ?? "") + "-";
-  const legacy = ".discode/rooms-" + encodeURIComponent(projectId ?? "") + ".json";
+  const prefix = bookPrefix(projectId ?? "");
+  const legacy = legacyBook(projectId ?? "");
   const paths = useMemo(() => entries.data?.entries.filter(e => e.kind === "file" &&
-    (e.path === legacy || (e.path.startsWith(prefix) && e.path.endsWith(".json"))))
+    isBook(e.path, prefix, legacy))
     .map(e => e.path).sort() ?? [], [entries.data, prefix, legacy]);
   const sources = useMemo(() => environmentId && cwd ? paths.map(relativePath =>
     projectEnvironment.readFile({ environmentId, input: { cwd, relativePath } })) : [], [environmentId, cwd, paths]);
@@ -88,8 +117,10 @@ export function useRoomFiles(environmentId: EnvironmentId | undefined, projectId
         const path = paths[index]!;
         files.push({ book, path, revision: fileContentRevision(data.contents) });
         for (const [original, row] of Object.entries(book.rooms)) {
-          if (new Set(row.members.map(m => m.name.toLowerCase())).size !== row.members.length ||
-              new Set(row.members.map(m => m.threadId)).size !== row.members.length ||
+          const chats = roomChats(row);
+          if (new Set(chats.map(c => c.id)).size !== chats.length ||
+              chats.some(c => new Set(c.members.map(m => m.name.toLowerCase())).size !== c.members.length ||
+                new Set(c.members.map(m => m.threadId)).size !== c.members.length) ||
               new Set(row.items.map(i => i.id)).size !== row.items.length) throw Error();
           // A simultaneous first edit on two devices preserves both versions.
           const key = owners.has(original) ? original + "-" + path.slice(-41, -5) : original;
@@ -130,7 +161,7 @@ export function useRoomBook(environmentId: EnvironmentId, projectId: ProjectId, 
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const lock = useRef(false);
-  const book: RoomBook = { version: 1, environmentId, projectId, rooms: directory.rooms };
+  const book: RoomBook = { version: 2, environmentId, projectId, rooms: directory.rooms };
   const room = book.rooms[key] ?? blank;
   const save = async (next: RoomData, id = key) => {
     if (lock.current || !directory.ready || directory.pending || !id || !Schema.is(Room)(next)) return false;
@@ -143,7 +174,9 @@ export function useRoomBook(environmentId: EnvironmentId, projectId: ProjectId, 
       const owner = directory.owners.get(id);
       const file = owner ? directory.files[owner.index] : directory.files.find(f => Object.keys(f.book.rooms).length < 3 && JSON.stringify(f.book).length < 170_000);
       const relativePath = file?.path ?? directory.prefix + randomUUID() + ".json";
-      const contents = JSON.stringify({ version: 1, environmentId, projectId,
+      // Older clients drop unknown fields on read. They must reject a multi-chat
+      // book before they can overwrite its transcripts during an unrelated edit.
+      const contents = JSON.stringify({ version: next.chats ? 2 : file?.book.version ?? 1, environmentId, projectId,
         rooms: { ...file?.book.rooms, [owner?.original ?? id]: next } });
       if (new TextEncoder().encode(contents).length > 950_000) {
         setError("This directory file is full. Remove completed items before saving.");

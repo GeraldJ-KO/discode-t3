@@ -7,7 +7,6 @@ import upstream from "./vite.config";
 // switch-back action, and keeps the desktop bridge, route outlet and message dispatch.
 function discodeNavigation(): Plugin {
   let installed = false;
-  let addressing = false;
   return {
     name: "discode:project-navigation",
     enforce: "pre",
@@ -45,27 +44,6 @@ function discodeNavigation(): Plugin {
         // The desktop shell provides its own host name. Brand standalone web windows here.
         return { code: source.replace('?? "T3 Code"', '?? "Discode"'), map: null };
       }
-      if (id.replaceAll("\\", "/").endsWith("/src/components/chat/useComposerSend.ts")) {
-        const boundary = "const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {";
-        if (source.split(boundary).length !== 2) {
-          this.error("Review the composer send boundary before upgrading Discode.");
-        }
-        addressing = true;
-        const check = `
-          if (!args[3] && !args[4] && !queuedRunEdit.isEditing && !activePendingUserInput &&
-              pendingApprovals.length === 0 && !sendInFlightRef.current &&
-              previewDiscodeAddress(promptRef.current, composerDraftTarget, () =>
-                draftHasNonPromptContent(composerDraftTarget) ||
-                countPreparingComposerImages(composerTargetKey(composerDraftTarget)) > 0)) {
-            args[0]?.preventDefault();
-            return;
-          }`;
-        return {
-          code: 'import { previewAddress as previewDiscodeAddress } from "../../discode/agentAddress";\n'
-            + source.replace(boundary, boundary + check),
-          map: null,
-        };
-      }
       if (!id.replaceAll("\\", "/").endsWith("/src/components/AppSidebarLayout.tsx")) return;
       const boundary = /^import ThreadSidebar from ["']\.\/Sidebar["'];?\r?$/gm;
       if (source.match(boundary)?.length !== 1 || source.split("{children}").length !== 2) {
@@ -76,7 +54,7 @@ function discodeNavigation(): Plugin {
         .replace("{children}", "<DiscodeWorkspace>{children}</DiscodeWorkspace>"), map: null };
     },
     buildEnd(error) {
-      if (!error && (!installed || !addressing)) this.error("Discode could not attach its sidebar and mention handler. Review the T3 layout and composer.");
+      if (!error && !installed) this.error("Discode could not attach its sidebar. Review the T3 layout and composer.");
     },
   };
 }

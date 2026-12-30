@@ -108,6 +108,19 @@
   background: white;
 }
 .dc-rail hr { width: 1.8rem; border-color: var(--dc-line); }
+.dc-rail button[draggable] img { pointer-events: none; -webkit-user-drag: none; }
+:is(.dc-sidebar, .dc-roster) [data-insert] { position: relative; }
+:is(.dc-sidebar, .dc-roster) [data-insert]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--dc-accent);
+  pointer-events: none;
+}
+:is(.dc-sidebar, .dc-roster) [data-insert="before"]::after { top: -1px; }
+:is(.dc-sidebar, .dc-roster) [data-insert="after"]::after { bottom: -1px; }
 .dc-rail .dc-add { color: var(--dc-green); }
 .dc-rail .dc-add:enabled:hover { background: #168461; }
 .dc-main { display: flex; min-width: 0; flex: 1; flex-direction: column; }
@@ -167,6 +180,7 @@
   font-size: 0.77rem;
 }
 .dc-tool svg { color: var(--dc-muted); }
+.dc-tools > [data-project-pulls] { grid-column: 1 / -1; flex-wrap: wrap; }
 .dc-tools button:nth-child(-n+2) svg { color: var(--dc-accent); }
 .dc-tool[aria-current="true"] { background: #393d59; color: var(--dc-active); }
 .dc-section {
@@ -213,7 +227,7 @@
 }
 .dc-channel button:first-child > svg { color: #9097ac; }
 .dc-channel:hover, .dc-channel:focus-within { color: var(--dc-text); background: var(--dc-hover); }
-.dc-channel[data-unread="true"] { font-weight: 650; color: white; }
+.dc-channel[data-unread="true"], .dc-room-row[data-unread="true"] .dc-room-name { font-weight: 650; color: white; }
 .dc-channel[data-active="true"] {
   color: white;
   background: #3a3d50;
@@ -306,7 +320,7 @@
   background: #e5e6ff;
 }
 .dc-rail button[data-offline="true"] > :first-child { opacity: 0.6; }
-.dc-rail .dc-pin, .dc-activity-count, .dc-project-state {
+.dc-rail .dc-pin, .dc-activity-count, .dc-attention, .dc-project-state {
   position: absolute;
   border-radius: 999px;
   box-shadow: 0 0 0 2px var(--dc-rail);
@@ -321,7 +335,7 @@
   color: #bcc4ff;
   background: var(--dc-rail);
 }
-.dc-activity-count {
+.dc-activity-count, .dc-attention {
   right: -0.12rem;
   bottom: -0.12rem;
   min-width: 1.03rem;
@@ -333,7 +347,8 @@
   line-height: 1.03rem;
   font-variant-numeric: tabular-nums;
 }
-.dc-activity-count[data-request="true"] { background: #c53f54; }
+.dc-attention { background: #c53f54; }
+.dc-attention:has(+ .dc-activity-count) { right: auto; left: -0.12rem; }
 .dc-project-state {
   right: 0.03rem;
   bottom: 0.08rem;
@@ -357,21 +372,15 @@
   line-height: 1.1rem;
   text-overflow: ellipsis;
 }
-.dc-utilities summary {
-  display: flex;
-  align-items: center;
-  gap: 0.32rem;
-  padding: 0.5rem 0.35rem;
-  color: var(--dc-muted);
-  border-bottom: 1px solid var(--dc-line);
-  font-size: 0.75rem;
-  cursor: pointer;
-  list-style: none;
+.dc-section.dc-tool-heading { margin-block-start: 0.25rem; }
+.dc-sidebar .dc-customize {
+  padding: 0.25rem 0.4rem;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
 }
-.dc-utilities summary::-webkit-details-marker { display: none; }
-.dc-utilities summary:hover { color: var(--dc-active); }
-.dc-utilities:not([open]) summary svg { transform: rotate(-90deg); }
-.dc-utilities[open] summary { border: 0; }
+.dc-sidebar .dc-customize[data-popup-open] { color: var(--dc-active); background: var(--dc-hover); }
 .dc-tools > :is(.dc-room, .dc-integrations) { grid-column: 1 / -1; }
 .dc-tools > button { text-align: start; }
 .dc-tools > .dc-room {
@@ -403,7 +412,7 @@
   width: 0.83rem;
   color: var(--dc-accent);
 }
-.dc-channel[data-unread="true"]::before {
+.dc-channel[data-unread="true"]::before, .dc-room-row[data-unread="true"]::before {
   content: "";
   position: absolute;
   inset-inline-start: -0.16rem;
@@ -451,6 +460,11 @@
 .dc-rooms .dc-tool { font-size: 0.74rem; padding-inline: 0.28rem; gap: 0.25rem; }
 .dc-rooms .dc-tool svg { width: 0.87rem; height: 0.87rem; }
 .dc-rooms .dc-new-room { width: 100%; color: var(--dc-accent); }
+.dc-rooms [data-attach="true"] {
+  background: #535cd633;
+  border-radius: 0.4rem;
+  box-shadow: inset 0 0 0 2px var(--dc-accent);
+}
 .dc-room-row {
   display: flex;
   align-items: center;

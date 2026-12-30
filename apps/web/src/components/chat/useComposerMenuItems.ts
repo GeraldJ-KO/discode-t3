@@ -14,7 +14,8 @@ import {
   settleComposerSearch,
 } from "@t3tools/client-runtime/composer-editor/trigger-continuation";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useContext, useState } from "react";
+import { NamedModels } from "./ThreadExtras";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestListInput } from "@t3tools/contracts/pullRequest";
@@ -123,6 +124,7 @@ export function useComposerMenuItems({
   };
 }) {
   const gt = useGT();
+  const aliases = useContext(NamedModels);
   const messages = useMessages();
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
@@ -230,6 +232,33 @@ export function useComposerMenuItems({
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
       return [
+        ...(questionAttachmentTarget === null
+          ? aliases.flatMap((preset): ComposerCommandItem[] => {
+              if (!preset.name.toLowerCase().startsWith(pathTriggerQuery.trim().toLowerCase()))
+                return [];
+              const { instanceId, model } = preset.modelSelection;
+              const entry = modelMentions.instanceEntries.find(
+                (item) => item.instanceId === instanceId,
+              );
+              if (!entry?.enabled) return [];
+              return [
+                {
+                  type: "model",
+                  id: "preset:" + preset.name,
+                  preset,
+                  instanceId,
+                  model,
+                  label: "@" + preset.name,
+                  description: preset.description,
+                  modelSearchText: preset.name.toLowerCase(),
+                  driverKind: entry.driverKind,
+                  providerDisplayName: entry.displayName,
+                  acpRegistryAgentId: entry.acpRegistryAgentId,
+                  acpRegistryIconUrl: entry.acpRegistryIconUrl,
+                },
+              ];
+            })
+          : []),
         ...matchComposerThreadItems(
           {
             shells: environmentThreadShells,

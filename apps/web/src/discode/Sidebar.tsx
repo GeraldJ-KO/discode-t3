@@ -9,18 +9,18 @@ import { threadGroupDestinations } from "@t3tools/client-runtime/state/thread-gr
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import {
   ArchiveIcon, ArrowLeftIcon, ArrowRightIcon, BotIcon, CalendarClockIcon, CheckIcon,
-  ChevronDownIcon, FolderPlusIcon, GitPullRequestIcon, HashIcon, HistoryIcon, ListChecksIcon, MessagesSquareIcon,
+  ChevronDownIcon, FolderPlusIcon, GitPullRequestIcon, HashIcon, HistoryIcon, MessagesSquareIcon,
   PanelLeftIcon, PlugIcon, SearchIcon, SettingsIcon, SquarePenIcon, TicketIcon,
   WorkflowIcon, XIcon,
 } from "lucide-react";
-import { useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 
 import { openCommandPalette } from "../commandPaletteBus";
 import NativeSidebar from "../components/Sidebar";
@@ -39,7 +39,7 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { useLocalStorage } from "../hooks/useLocalStorage";
+import { readLocalStorageValue, useLocalStorage, writeLocalStorageValue } from "../hooks/useLocalStorage";
 import { useClientSettings, useUpdateEnvironmentSettings } from "../hooks/useSettings";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
@@ -57,9 +57,11 @@ import { useEnvironmentsWithScope, useEnvironmentScope } from "../state/session"
 import { resolveActiveThreadRouteRef } from "../threadRoutes";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { ChannelList } from "./ChannelList";
+import { ChannelSync } from "./channelSync";
 import { chooseAction, type Channel } from "./channelActions";
 import mark from "./mark.svg?url";
 import { closeChannel, openChannel, useActiveChannel } from "./directory";
+import { SidebarTools } from "./navigation/SidebarTools";
 import { RoomList } from "./navigation/RoomList";
 import { ProjectRail } from "./navigation/ProjectRail";
 import { folderPath } from "./navigation/folders";
@@ -69,7 +71,7 @@ import "./navigation/chat.css";
 type Props = {
   routeReveal: SidebarRouteReveal;
   openJobs: (host: EnvironmentId | undefined, filter?: string, projectId?: ProjectId) => void;
-  openAgents: () => void;
+  openAgents: (id: EnvironmentId | undefined) => void;
 };
 
 export default function Sidebar(props: Props) {
@@ -180,6 +182,12 @@ function NewFolder(props: {
   );
 }
 
+const SavedCheckout = Schema.NullOr(ScopedProjectRef);
+const decodeProjectScope = Schema.decodeUnknownOption(ScopedProjectRef);
+const checkoutKey = (projectKey: string) => "discode.checkout.v1." + projectKey;
+const lastCheckout = (projectKey: string) =>
+  readLocalStorageValue(checkoutKey(projectKey), null, SavedCheckout);
+
 function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Props & { switchLayout: () => void }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -194,6 +202,11 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
     closeDrawer();
   };
   const activeChannel = useActiveChannel();
+  const routeSearch = useSearch({ strict: false });
+  const prScope = !activeChannel && path === "/pull-requests"
+    ? decodeProjectScope(routeSearch)
+    : undefined;
+  const prProject = prScope?._tag === "Some" ? prScope.value : null;
   const projects = useProjects();
   const groups = pickableProjectGroups(useSidebarProjectGroups());
   const grouping = useClientSettings(selectProjectGroupingSettings);
@@ -202,14 +215,12 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
   const writable = useEnvironmentsWithScope(hosts, AuthOrchestrationOperateScope);
   const hostLabels = new Map(hosts.map((host) => [host.environmentId, host.label] as const));
   const groupByProject = new Map<string, SidebarProjectSnapshot>();
-  const projectKeys = new Map<string, string>();
   const { canPinProjectGroup, setProjectGroupPinned } = useProjectPin();
   const labels = new Map<string, string>();
   for (const group of groups) {
     for (const member of group.memberProjectRefs) {
       const key = scopedProjectKey(member);
       groupByProject.set(key, group);
-      projectKeys.set(key, group.projectKey);
       labels.set(key, [group.displayName, hostLabels.get(member.environmentId)].filter(Boolean).join(" · "));
     }
   }
@@ -226,14 +237,14 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
     t.environmentId === threadRef.environmentId && t.id === threadRef.threadId,
   );
   const focused = current ?? draft;
-  const preferred = activeChannel?.ref ?? (focused
+  const preferred = activeChannel?.ref ?? prProject ?? (focused
     ? scopeProjectRef(focused.environmentId, focused.projectId) : defaultProjectRef);
   const routeGroup = preferred ? groupByProject.get(scopedProjectKey(preferred)) : undefined;
   const routeKey = activeChannel ? "channel:" + scopedProjectKey(activeChannel.ref)
+    : path === "/pull-requests" ? "pr:" + (prProject ? scopedProjectKey(prProject) : "all")
     : threadRef ? scopedThreadKey(threadRef) : draftId;
 
-  // The rail may browse another project without leaving a conversation. A new route follows
-  // its own project, while an explicit All projects selection continues to include every row.
+  // All projects and unavailable checkouts can be selected without a channel target.
   const [choice, setChoice] = useState<{
     routeKey: string | null;
     projectKey: string | null;
@@ -244,36 +255,69 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
   }
   const project = choice
     ? groups.find((group) => group.projectKey === choice.projectKey) ?? null
-    : routeGroup ?? null;
+    : !activeChannel && path === "/pull-requests" && !prProject ? null : routeGroup ?? null;
   const [creating, setCreating] = useState(false);
-  const select = (group: SidebarProjectSnapshot | null, checkout: ScopedProjectRef | null = null) => {
+  const chatsSection = useRef<HTMLElement>(null);
+  const available = (target: ScopedProjectRef) =>
+    online.includes(target.environmentId) && writable.has(target.environmentId);
+  const openPullRequests = (scope: ScopedProjectRef | null) => {
+    const { involvement, state, sort } = readPullRequestListPreferences();
+    setChoice(null);
+    leaveChannel();
+    void navigate({ to: "/pull-requests", search: { involvement, state, sort, ...scope } });
+  };
+  const select = (group: SidebarProjectSnapshot | null, explicit?: ScopedProjectRef) => {
+    setCreating(false);
+    let destination: ScopedProjectRef | null = null;
+    if (group) {
+      if (!explicit && group.projectKey === project?.projectKey && activeChannel?.roomId) return;
+      const candidates = group.memberProjects.filter((member) => !member.archivedAt)
+        .map((member) => scopeProjectRef(member.environmentId, member.id));
+      const saved = lastCheckout(group.projectKey);
+      const remembered = saved && (candidates.some((ref) => scopedProjectKey(ref) === scopedProjectKey(saved)) ||
+        (hostLabels.has(saved.environmentId) && !online.includes(saved.environmentId))) ? saved : null;
+      destination = explicit ?? remembered ??
+        candidates.find((ref) => ref.environmentId === group.environmentId && ref.projectId === group.id && available(ref)) ??
+        candidates.find(available) ?? candidates[0] ?? null;
+      if (destination && (available(destination) || !online.includes(destination.environmentId)) &&
+        groupByProject.has(scopedProjectKey(destination))) {
+        setChoice(null);
+        openChannel(destination, undefined, "recent");
+        return;
+      }
+    }
+    if (!activeChannel && path === "/pull-requests" && (!group || destination)) return openPullRequests(destination);
     if (activeChannel) closeChannel();
     setChoice({
-      routeKey: threadRef ? scopedThreadKey(threadRef) : draftId,
+      routeKey: activeChannel ? (threadRef ? scopedThreadKey(threadRef) : draftId) : routeKey,
       projectKey: group?.projectKey ?? null,
-      checkout,
+      checkout: destination,
     });
-    setCreating(false);
   };
   const [entry] = buildSidebarProjectPickerEntries({
     groups: project ? [project] : [],
     preferredProjectRef: choice?.checkout ?? preferred,
   });
-  const available = (target: ScopedProjectRef) =>
-    online.includes(target.environmentId) && writable.has(target.environmentId);
   const candidate = entry?.targetProject;
   // Keep the same checkout even if a host disconnects or becomes read-only.
   // The user can pick another member explicitly instead of redirecting a write.
-  const checkout = candidate ? scopeProjectRef(candidate.environmentId, candidate.id) : null;
-  const requested = choice?.checkout ?? activeChannel?.ref;
-  const target = checkout && available(checkout) &&
-    (!requested || scopedProjectKey(checkout) === scopedProjectKey(requested)) ? checkout : null;
+  const requested = choice?.checkout ?? activeChannel?.ref ?? prProject;
+  const checkout = requested ?? (candidate ? scopeProjectRef(candidate.environmentId, candidate.id) : null);
   const members = project?.memberProjects.filter((member) => !member.archivedAt) ?? [];
-  const launchRoom = (view: "conversation" | "plans") => {
-    if (!target) return;
-    closeDrawer();
-    openChannel(target, activeChannel?.roomId, view);
-  };
+  const missing = checkout && !members.some((member) =>
+    member.environmentId === checkout.environmentId && member.id === checkout.projectId);
+  const target = checkout && !missing && available(checkout) ? checkout : null;
+  const selectedKey = project?.projectKey;
+  const selectedHost = checkout?.environmentId;
+  const selectedProject = checkout?.projectId;
+  const deliberate = !!(choice || activeChannel || focused);
+  useEffect(() => {
+    if (!selectedKey || !selectedHost || !selectedProject) return;
+    const previous = lastCheckout(selectedKey);
+    if (previous && (!deliberate ||
+      (previous.environmentId === selectedHost && previous.projectId === selectedProject))) return;
+    writeLocalStorageValue(checkoutKey(selectedKey), scopeProjectRef(selectedHost, selectedProject), null, SavedCheckout);
+  }, [selectedKey, selectedHost, selectedProject, deliberate]);
   const addProject = () => {
     leaveChannel();
     openCommandPalette({ open: "add-project" });
@@ -294,6 +338,10 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
     }).catch(() => toastManager.add({ type: "error", title: gt`Could not open the draft. Check its environment.` }));
   };
   const newChat = () => {
+    if (target && activeChannel?.roomId) {
+      closeDrawer();
+      return openChannel(target, activeChannel.roomId, "new", activeChannel.name);
+    }
     if (target) return startIn(target);
     leaveChannel();
     openCommandPalette({ open: groups.length === 0 ? "add-project" : "new-thread-in" });
@@ -363,6 +411,7 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
   };
   return (
     <SidebarFolderDrop>
+      <ChannelSync groups={groups} projects={projects} available={available} />
       <div className="dc-sidebar">
         <div className={isElectron ? "dc-title drag-region" : "dc-title"}>
           {isMobile && <SidebarTrigger aria-label={gt`Close sidebar`} />}
@@ -383,7 +432,6 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
             menu={projectMenu}
             add={addProject}
             threads={threads}
-            projects={projectKeys}
             online={online}
           />
           <div className="dc-main">
@@ -398,18 +446,21 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
                 <SearchIcon />
               </button>
             </div>
-            {project && checkout && members.length > 1 && (
+            {project && checkout && (members.length > 1 || missing) && (
               <select
                 className="dc-checkout"
                 aria-label={gt`Project checkout`}
                 value={scopedProjectKey(checkout)}
-                title={candidate?.workspaceRoot}
+                title={missing ? gt`Unavailable` : candidate?.workspaceRoot}
                 onChange={(event) => {
                   const next = members.find((member) =>
                     scopedProjectKey(scopeProjectRef(member.environmentId, member.id)) === event.target.value);
                   if (next) select(project, scopeProjectRef(next.environmentId, next.id));
                 }}
               >
+                {missing && <option disabled value={scopedProjectKey(checkout)}>
+                  {hostLabels.get(checkout.environmentId) ?? checkout.environmentId} · {gt`Unavailable`}
+                </option>}
                 {members.map((member) => {
                   const key = scopedProjectKey(scopeProjectRef(member.environmentId, member.id));
                   return (
@@ -447,72 +498,57 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
                   start={(group) => startIn(target, group)}
                 />
               )}
-              <div className="dc-tools">
-                <button type="button" className="dc-tool dc-room" disabled={!target}
-                  onClick={() => launchRoom("conversation")}>
-                  <MessagesSquareIcon />{gt`Channel room`}
-                </button>
-                <button type="button" className="dc-tool" onClick={openAgents}>
-                  <BotIcon />{gt`Agents`}
-                </button>
-                <button type="button" className="dc-tool" disabled={!!project && !target} onClick={() => openJobs(target?.environmentId, undefined, target?.projectId)}>
-                  <CalendarClockIcon />{gt`Jobs`}
-                </button>
-                <button type="button" className="dc-tool" disabled={!target} onClick={() => launchRoom("plans")}>
-                  <ListChecksIcon />{gt`Workplans`}
-                </button>
-                <button type="button" className="dc-tool" onClick={() => window.dispatchEvent(new Event("discode:history"))}>
-                  <HistoryIcon />{gt`History`}
-                </button>
-                <button type="button" className="dc-tool dc-integrations" disabled={!!project && !target} onClick={() => window.dispatchEvent(new CustomEvent("discode:settings", { detail: target }))}>
-                  <PlugIcon />{gt`Integrations & cleanup`}
-                </button>
-              </div>
-              {target ? (
-                <RoomList project={target} activeId={activeChannel?.roomId} closeDrawer={closeDrawer}
-                  shared={projects.some((item) => item.environmentId === target.environmentId && item.isScratch)} />
+              <SidebarTools
+                general={[
+                  { id: "agents", label: gt`Agents`, icon: BotIcon, onClick: () => openAgents(target?.environmentId) },
+                  { id: "jobs", label: gt`Jobs`, icon: CalendarClockIcon, disabled: !!project && !target,
+                    onClick: () => openJobs(target?.environmentId, undefined, target?.projectId) },
+                  { id: "chats", label: gt`Chats`, icon: MessagesSquareIcon, onClick: () => {
+                    chatsSection.current?.scrollIntoView({ block: "start" });
+                    chatsSection.current?.focus({ preventScroll: true });
+                  } },
+                  { id: "history", label: gt`History`, icon: HistoryIcon,
+                    onClick: () => window.dispatchEvent(new Event("discode:history")) },
+                  { id: "integrations", label: gt`Integrations & cleanup`, icon: PlugIcon, disabled: !!project && !target,
+                    onClick: () => window.dispatchEvent(new CustomEvent("discode:settings", { detail: target })) },
+                ]}
+                developer={[
+                  { id: "pullRequests", label: gt`Pull requests`, icon: GitPullRequestIcon, checkout: project ? checkout : null,
+                    current: !activeChannel && path === "/pull-requests",
+                    disabled: !!project && (!checkout || !!missing || !online.includes(checkout.environmentId)),
+                    onClick: () => openPullRequests(project ? checkout : null) },
+                  { id: "issues", label: gt`Issues`, icon: TicketIcon, current: !activeChannel && path === "/issues",
+                    onClick: () => {
+                      leaveChannel();
+                      void navigate({ to: "/issues", search: readIssueListPreferences() });
+                    } },
+                  { id: "reviews", label: gt`Reviews`, icon: CheckIcon, disabled: !!project && !target,
+                    onClick: () => window.dispatchEvent(new CustomEvent("discode:reviews", { detail: target })) },
+                  { id: "wrike", label: gt`Wrike`, icon: TicketIcon, disabled: !!project && !target,
+                    onClick: () => openJobs(target?.environmentId, "wrike", target?.projectId) },
+                  { id: "workflows", label: gt`Workflows`, icon: WorkflowIcon, current: !activeChannel && path === "/workflows",
+                    onClick: () => {
+                      leaveChannel();
+                      void navigate({ to: "/workflows", search: { env: project ? target?.environmentId : undefined } });
+                    } },
+                  { id: "archive", label: gt`Archive`, icon: ArchiveIcon, onClick: () => {
+                    leaveChannel();
+                    void navigate({ to: "/settings/archived" });
+                  } },
+                ]}
+              />
+              {target && project ? (
+                <RoomList project={target} activeChannel={activeChannel} closeDrawer={closeDrawer}
+                  serverKey={project.projectKey} />
               ) : (
                 <p className="dc-hint">{project
                   ? gt`Connect to this checkout with write access to open its channels.`
                   : gt`Choose a project on the left to open its channels.`}</p>
               )}
-              <details className="dc-utilities">
-                <summary><ChevronDownIcon size={13} />{gt`Developer tools`}</summary>
-                <div className="dc-tools">
-                <button type="button" className="dc-tool" aria-current={path === "/pull-requests"} onClick={() => {
-                  leaveChannel();
-                  void navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
-                }}>
-                  <GitPullRequestIcon />{gt`Pull requests`}
-                </button>
-                <button type="button" className="dc-tool" aria-current={path === "/issues"} onClick={() => {
-                  leaveChannel();
-                  void navigate({ to: "/issues", search: readIssueListPreferences() });
-                }}>
-                  <TicketIcon />{gt`Issues`}
-                </button>
-                <button type="button" className="dc-tool" disabled={!!project && !target} onClick={() => openJobs(target?.environmentId, "github", target?.projectId)}>
-                  <CheckIcon />{gt`Reviews`}
-                </button>
-                <button type="button" className="dc-tool" disabled={!!project && !target} onClick={() => openJobs(target?.environmentId, "wrike", target?.projectId)}>
-                  <TicketIcon />{gt`Wrike`}
-                </button>
-                <button type="button" className="dc-tool" aria-current={path === "/workflows"} onClick={() => {
-                  leaveChannel();
-                  void navigate({ to: "/workflows", search: { env: project ? target?.environmentId : undefined } });
-                }}>
-                  <WorkflowIcon />{gt`Workflows`}
-                </button>
-                <button type="button" className="dc-tool" onClick={() => {
-                  leaveChannel();
-                  void navigate({ to: "/settings/archived" });
-                }}>
-                  <ArchiveIcon />{gt`Archive`}
-                </button>
-                </div>
-              </details>
+              <section ref={chatsSection} tabIndex={-1} aria-label={gt`Chats`}>
               <ChannelList
                 project={project}
+                startChat={target ? () => startIn(target) : null}
                 threads={threads}
                 threadRef={threadRef}
                 routeRef={ref}
@@ -525,6 +561,7 @@ function DiscodeSidebar({ routeReveal, switchLayout, openJobs, openAgents }: Pro
                 closeDrawer={leaveChannel}
                 hideDrawer={closeDrawer}
               />
+              </section>
             </div>
           </div>
         </div>

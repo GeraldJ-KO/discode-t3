@@ -1,284 +1,940 @@
 import { useNavigate } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { threadRuntimeIsActive, type EnvironmentProject, type EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import {
+  threadRuntimeIsActive,
+  type EnvironmentProject,
+  type EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { ArrowLeftIcon, HashIcon, RefreshCwIcon, UsersIcon, XIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
-import { useComposerDraftStore } from "../composerDraftStore";
+import {
+  ArrowLeftIcon,
+  ChevronRightIcon,
+  EllipsisIcon,
+  HashIcon,
+  RefreshCwIcon,
+  CheckCheckIcon,
+  RotateCcwIcon,
+  MessagesSquareIcon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
+import { useEffect, useEffectEvent, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  channelThreadLists,
+  detachThread,
+  recentChannel,
+  roomChats,
+  withChat,
+  type ChannelThread,
+} from "@t3tools/client-runtime/discode";
+import { useGT } from "gt-react";
+import { Button } from "../components/ui/button";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+  WorkspaceBreadcrumbText,
+} from "../components/WorkspaceBreadcrumb";
 import { SidebarTrigger } from "../components/ui/sidebar";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
-import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { openContextMenuFromKeyboard } from "../contextMenuSource";
+import { useChatMenu } from "./channelActions";
+import { useSetThreadGroups } from "../components/ThreadGroupDialog";
+import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
+import {
+  resolveOlderSettledScopes,
+  THREAD_LIST_SETTLED_PAGE_COUNT,
+} from "@t3tools/client-runtime/state/thread-list";
+import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { useScratchProject } from "../hooks/useScratchProject";
-import { randomUUID } from "../lib/utils";
-import { useProjects, useQuietThreadShells, readEnvironmentThreadGroupsEnabled } from "../state/entities";
+import { useProjects, useQuietThreadShells } from "../state/entities";
 import { useConnectedEnvironmentIds, useEnvironments } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { aliasPattern, useAgents } from "./agentAddress";
-import Conversation from "./Conversation";
-import { closeChannel, openChannel, type ChannelTarget } from "./directory";
+import { useAgents } from "./agentAddress";
+import { changeChannel } from "./channelSync";
+import { ChannelUsage } from "./ChannelUsage";
+import { ThreadHeaderExtras, ThreadPanelSlot } from "../components/chat/ThreadExtras";
+import { RightPanelSheet } from "../components/RightPanelSheet";
+import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
+import { closeRightPanel } from "../lib/closeRightPanel";
+import {
+  useRightPanelStore,
+  selectActiveRightPanelSurface,
+  selectThreadRightPanelState,
+} from "../rightPanelStore";
+import { useChannelRoute } from "./useChannelRoute";
+import {
+  closeChannel,
+  lastChannelVisit,
+  openChannel,
+  resumeChannel,
+  selectChat,
+  type ChannelTarget,
+} from "./directory";
 import { folderPath } from "./navigation/folders";
+import { useChannelChatOrder } from "./navigation/useSidebarOrder";
 import { useRoomBook, type RoomData } from "./roomState";
 import Settlement from "./Settlement";
+import Timeline from "./legacy/Timeline";
 import { TerminalTarget } from "./TerminalTarget";
 import { projectSuffix } from "./workflowBundle";
 import Workplans from "./Workplans";
 
-const nativeKey = (t: EnvironmentThreadShell) => t.group ? "group-" + t.group.id : "chat-" + t.id;
+const nativeKey = (t: EnvironmentThreadShell) => (t.group ? "group-" + t.group.id : "chat-" + t.id);
+type SidePane =
+  | "agents"
+  | "chats"
+  | { threadId: ThreadId; back: "agents" | "chats"; target: ChannelTarget }
+  | null;
 
-export default function TeamPanel({ target }: { target: ChannelTarget }) {
+function ChannelHeader({
+  target,
+  project,
+  environment,
+  title,
+  children,
+}: {
+  target: ChannelTarget;
+  project: string | undefined;
+  environment: string;
+  title?: string;
+  children?: ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <header
+      data-chat-header
+      className="dc-channel-header drag-region flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 bg-background"
+    >
+      <SidebarTrigger />
+      <WorkspaceBreadcrumb ariaLabel={gt`Channels`} className="mx-1 flex-1 overflow-hidden">
+        <WorkspaceBreadcrumbItem className="max-w-[42%] shrink">
+          {target.roomId ? (
+            <button
+              type="button"
+              className="min-w-0 cursor-pointer hover:text-foreground"
+              title={gt`Channel directory` + " · " + environment}
+              onClick={() => openChannel(target.ref, undefined, "directory")}
+            >
+              <WorkspaceBreadcrumbText>{project ?? environment}</WorkspaceBreadcrumbText>
+            </button>
+          ) : (
+            <WorkspaceBreadcrumbText>{project ?? environment}</WorkspaceBreadcrumbText>
+          )}
+        </WorkspaceBreadcrumbItem>
+        <WorkspaceBreadcrumbSeparator />
+        <WorkspaceBreadcrumbItem current className="flex-1">
+          <WorkspaceBreadcrumbText dir="auto">
+            {title ?? target.name ?? gt`Channels`}
+          </WorkspaceBreadcrumbText>
+        </WorkspaceBreadcrumbItem>
+      </WorkspaceBreadcrumb>
+      {children}
+      <Button
+        variant="ghost-muted"
+        size="icon-sm"
+        title="Return to T3 chat"
+        aria-label="Return to T3 chat"
+        onClick={closeChannel}
+      >
+        <XIcon />
+      </Button>
+    </header>
+  );
+}
+
+export default function TeamPanel({
+  target,
+  children,
+}: {
+  target: ChannelTarget;
+  children: ReactNode;
+}) {
   const { environmentId: id, projectId } = target.ref;
   const { environments } = useEnvironments();
   const connected = useConnectedEnvironmentIds().includes(id);
   const { openScratchProject } = useScratchProject();
   const [opening, setOpening] = useState(false);
   const projects = useProjects();
-  const scratch = projects.find(p => p.environmentId === id && p.isScratch);
-  const project = projects.find(p => p.environmentId === id && p.id === projectId);
-  const label = environments.find(e => e.environmentId === id)?.label ?? id;
-  return <section className="dc-panel dc-workspace" aria-label="Channel workspace">
-    <header className="dc-line dc-strip">
-      <SidebarTrigger/>
-      {target.roomId && <button aria-label="Channel directory" onClick={() => openChannel(target.ref, undefined, "directory")}><ArrowLeftIcon size={16}/></button>}
-      <strong className="dc-fill">{project?.title} · {label}</strong>
-      <button className="dc-subtle" onClick={() => openChannel(target.ref, undefined, "create")}>+ Channel</button>
-      <button title="Return to T3 chat" aria-label="Return to T3 chat" onClick={closeChannel}><XIcon size={19}/></button>
-    </header>
-    {!connected ? <p className="dc-pad">Reconnect to {label} to access these channels.</p>
-      : !project ? <p className="dc-pad">Project unavailable on {label}.</p>
-      : scratch ? <Room target={target} project={project} cwd={scratch.workspaceRoot}/>
-      : <div className="dc-pad dc-panel">
-        <p>Keep channels, notes and workplans on {label} in T3’s “No project” folder, outside your repository. Clients with access to that workspace can read them. Each working chat keeps its native transcript.</p>
-        <button className="dc-primary" disabled={opening} onClick={async () => {
-          setOpening(true);
-          try { await openScratchProject(id); } finally { setOpening(false); }
-        }}>Enable shared channels on {label}</button>
-      </div>}
-  </section>;
+  const scratch = projects.find((p) => p.environmentId === id && p.isScratch);
+  const project = projects.find((p) => p.environmentId === id && p.id === projectId);
+  const label = environments.find((e) => e.environmentId === id)?.label ?? id;
+  return (
+    <section className="dc-workspace" aria-label="Channel workspace">
+      {(!connected || !project || !scratch || !target.roomId) && (
+        <ChannelHeader target={target} project={project?.title} environment={label} />
+      )}
+      {!connected ? (
+        <p className="dc-pad">Reconnect to {label} to access these channels.</p>
+      ) : !project ? (
+        <p className="dc-pad">Project unavailable on {label}.</p>
+      ) : scratch ? (
+        <Room
+          target={target}
+          project={project}
+          cwd={scratch.workspaceRoot}
+          environmentLabel={label}
+          children={children}
+        />
+      ) : (
+        <div className="dc-pad dc-panel">
+          <p>
+            Keep channels, notes and chats on {label} in T3’s “No project” folder, outside your
+            repository. Clients with access to that workspace can read them. Each working chat keeps
+            its native transcript.
+          </p>
+          <button
+            className="dc-primary"
+            disabled={opening}
+            onClick={async () => {
+              setOpening(true);
+              try {
+                await openScratchProject(id);
+              } finally {
+                setOpening(false);
+              }
+            }}
+          >
+            Enable shared channels on {label}
+          </button>
+        </div>
+      )}
+    </section>
+  );
 }
 
-function Room({ target, project, cwd }: { target: ChannelTarget; project: EnvironmentProject; cwd: string }) {
-  const { ref, roomId = "", request } = target;
+function Room({
+  target,
+  project,
+  cwd,
+  environmentLabel,
+  children,
+}: {
+  children: ReactNode;
+  target: ChannelTarget;
+  project: EnvironmentProject;
+  cwd: string;
+  environmentLabel: string;
+}) {
+  const gt = useGT();
+  const { ref, roomId = "" } = target;
   const { environmentId: id, projectId } = ref;
   const book = useRoomBook(id, projectId, cwd, roomId);
   const { pending } = book;
-  const threads = useQuietThreadShells().filter(t => t.environmentId === id && t.projectId === projectId);
-  const usable = threads.filter(t => !t.archivedAt && !t.workflowRun && !t.handoff);
-  const anchor = usable.find(t => nativeKey(t) === roomId || "chat-" + t.id === roomId);
+  const threads = useQuietThreadShells().filter(
+    (t) => t.environmentId === id && t.projectId === projectId,
+  );
+  const usable = threads.filter((t) => !t.archivedAt && !t.workflowRun && !t.handoff);
+  const anchor = usable.find((t) => nativeKey(t) === roomId || "chat-" + t.id === roomId);
   const room = book.room;
   const title = room.name || target.name || anchor?.group?.name || anchor?.title || roomId;
-  const save = (next: RoomData) => book.save({ ...next, name: next.name || title });
+  const save = async (next: RoomData, key = roomId) => {
+    const previous = book.book.rooms[key];
+    const name = next.name || (key === roomId ? title : key);
+    if (!(await book.save({ ...next, name }, key))) return false;
+    if (previous && (previous.name !== name || !!previous.archived !== !!next.archived)) {
+      changeChannel(ref, key, name, !!next.archived);
+    }
+    return true;
+  };
   const [path, setPath] = useState(target.name ?? "");
   const [renaming, rename] = useState<string>();
   const valid = folderPath(path);
-  const duplicate = (name: string) => Object.entries(book.book.rooms).some(([key, value]) =>
-    key !== roomId && value.name?.toLowerCase() === name.toLowerCase());
+  const duplicate = (name: string) =>
+    Object.entries(book.book.rooms).some(
+      ([key, value]) => key !== roomId && value.name?.toLowerCase() === name.toLowerCase(),
+    );
   const [currentTab, setTab] = useState({ target, view: target.view });
   const view = currentTab.target === target ? currentTab.view : target.view;
   const setView = (value: ChannelTarget["view"]) => setTab({ target, view: value });
-  const [rail, setRail] = useState(() => window.innerWidth > 940);
-  const [aliases] = useAgents();
-  const [memberBaseline, rememberMember] = useState<string>();
-  const [memberId, pick] = useState<string>(anchor?.id ?? "");
-  const localName = (threadId: ThreadId) =>
-    aliases.find(a => a.ref.environmentId === id && a.ref.threadId === threadId)?.name ?? "";
-  const [name, setName] = useState(anchor ? localName(anchor.id) : "");
-  const [targets, setTargets] = useState<readonly ThreadId[] | null>(null);
-  const alias = name.trim().replace(/^@/, "");
-  const members = room.members;
-  const named = members.find(a => a.threadId === memberId);
-  const memberChanged = memberBaseline !== undefined && memberBaseline !== JSON.stringify(named ?? null);
-  const candidate = usable.find(t => t.id === memberId);
-  const available = members.filter(a => usable.some(t => t.id === a.threadId));
-  const selected = available.filter(a => targets ? targets.includes(a.threadId)
-    : request ? request.name.split(",").some(n => n.toLowerCase() === a.name.toLowerCase()) : a.threadId === anchor?.id);
+  const [showSettled, setShowSettled] = useState(false);
+  const [history, setHistory] = useState<string>();
+  const sheet = useRightPanelSheetLayout();
+  const [rail, setRail] = useState<SidePane>(null);
+  const inspection = rail && typeof rail === "object" ? rail : null;
+  const pane =
+    view === "chats"
+      ? "chats"
+      : ((inspection && inspection.target !== target ? null : rail) ?? (sheet ? null : "agents"));
+  const back = pane && typeof pane === "object" ? pane.back : (pane ?? "agents");
+  const [agents] = useAgents();
+  const byId = new Map(threads.map((t) => [t.id, t]));
+  const resume = useEffectEvent(() => {
+    resumeChannel(target, recentChannel(book.book.rooms, byId, lastChannelVisit(ref)));
+  });
+  useEffect(() => {
+    if (target.view === "recent" && book.ready && !pending) resume();
+  }, [target, book.ready, pending]);
   const navigate = useNavigate();
-  const { handleNewThread } = useHandleNewThread();
+  const { menu, moveDialog, actions, succeeded } = useChatMenu();
+  const setGroups = useSetThreadGroups();
+  const [limit, setLimit] = useState(THREAD_LIST_SETTLED_PAGE_COUNT);
+  const older = useOlderSettledShelf({
+    scopes: resolveOlderSettledScopes({
+      environmentIds: [id],
+      scopedProjectKeys: new Set([scopedProjectKey(ref)]),
+    }),
+    expanded: showSettled && pane === "chats",
+    visibleCount: limit,
+  });
+  const oldThreads = threads.filter((t) => t.settledOverride === "settled" && older.isListed(t));
+  const retryOlder = useOlderSettledShelfGrowth(older, oldThreads);
+  const lists = channelThreadLists(roomId ? { [roomId]: room } : book.book.rooms, byId);
+  const rows = lists.get(roomId) ?? [];
+  const { ordered, drag: dragChat } = useChannelChatOrder(
+    ref,
+    roomId,
+    rows,
+    (row) => row.thread.id,
+  );
+  const activeRows = ordered.filter((row) => !row.settled);
+  const listed = showSettled ? ordered : activeRows;
+  const conversation = view === "conversation" || view === "new" || view === "chats";
+  const selected = useChannelRoute(
+    target,
+    title,
+    room,
+    rows,
+    conversation && book.ready && !pending,
+    !!book.book.rooms[roomId],
+    save,
+  );
+  const selectedRef = selected ? scopeThreadRef(id, selected) : null;
+  const nativeOpen = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, selectedRef).isOpen,
+  );
+  if (inspection && (inspection.target !== target || nativeOpen)) setRail(null);
+  const showPane = (next: SidePane) => {
+    if (nativeOpen && selectedRef) {
+      closeRightPanel(
+        selectedRef,
+        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, selectedRef),
+      );
+    }
+    if (next === "chats" && (pane === null || pane === "agents")) setShowSettled(false);
+    if (view === "chats") setView("conversation");
+    setRail(next);
+  };
+  const inspect = (threadId: ThreadId) => showPane({ threadId, back, target });
+  const detailsOpen =
+    !nativeOpen && !!selected && inspection?.target === target && inspection.threadId === selected;
+  const toggleDetails = () => {
+    if (detailsOpen) showPane(sheet ? null : back);
+    else if (selected) inspect(selected);
+  };
+  const current = rows.find((row) => row.thread.id === selected);
+  const participants = new Map<string, { name: string; thread: EnvironmentThreadShell }>();
+  for (const row of rows) {
+    const { thread } = row;
+    if (!thread.latestUserMessageAt && !thread.latestRun) continue;
+    const name =
+      row.name ??
+      agents.find((a) => modelSelectionsEqual(a.modelSelection, thread.modelSelection))?.name ??
+      thread.modelSelection.instanceId;
+    if (!participants.has(name.toLowerCase()))
+      participants.set(name.toLowerCase(), { name, thread });
+  }
+  const toggleSettled = async ({ thread, settled, legacy }: ChannelThread) => {
+    const threadRef = scopeThreadRef(id, thread.id);
+    const result = await (settled
+      ? actions.unsettleThread(threadRef)
+      : actions.settleThread(threadRef));
+    if (!succeeded(result)) return;
+    if (settled && legacy?.settled) await save(withChat(room, { ...legacy, settled: undefined }));
+    if (!settled && selected === thread.id) {
+      const next = activeRows.find((r) => r.thread.id !== selected);
+      openChannel(ref, roomId, next ? "conversation" : "new", title, next?.thread.id);
+    }
+  };
   const open = async (threadId: ThreadId) => {
+    if (rows.some((r) => r.thread.id === threadId)) {
+      selectChat(target, threadId);
+      return;
+    }
     closeChannel();
-    await navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(scopeThreadRef(id, threadId)) });
+    await navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(id, threadId)),
+    });
+  };
+  const detach = async ({ thread, legacy }: ChannelThread) => {
+    if (
+      thread.group &&
+      nativeKey(thread) === roomId &&
+      (await setGroups([{ thread, group: null }])).length
+    )
+      return;
+    let next = legacy?.attachedThreadId === thread.id ? detachThread(room, legacy) : room;
+    if (room.linked?.includes(thread.id))
+      next = { ...next, linked: room.linked.filter((key) => key !== thread.id) };
+    if (next !== room && !(await save(next))) return;
+    if (selected === thread.id) closeChannel();
   };
   const show = (panel: "settings" | "jobs", cleanup = false) =>
-    window.dispatchEvent(new CustomEvent("discode:" + panel, { detail: { ...ref, roomId, cleanup } }));
+    window.dispatchEvent(
+      new CustomEvent("discode:" + panel, { detail: { ...ref, roomId, cleanup } }),
+    );
   const enabled = useWorkflowEnvironmentIds().includes(id);
-  const query = useEnvironmentQuery(enabled && roomId ? serverEnvironment.workflowsLive({ environmentId: id, input: {} }) : null);
-  const known = new Set(room.items.flatMap(item => [...(item.previousRuns ?? []), ...(item.runId ? [item.runId] : [])]));
-  const runs = query.data?.runs.filter(r => r.workflow.endsWith(projectSuffix(projectId)) &&
-    (r.tags?.includes("room-" + roomId) || known.has(r.runId))) ?? [];
-  const group = roomId.startsWith("group-") && readEnvironmentThreadGroupsEnabled(id) && folderPath(title)
-    ? anchor?.group ?? { id: roomId.slice(6), name: title } : undefined;
-  const [notice, notify] = useState("");
-  const createChat = async () => {
-    try {
-      if (!book.book.rooms[roomId] && !await save(room)) return;
-      const options = { environmentSelection: "manual", ...(group ? { group } : {}) } as const;
-      const draft = await handleNewThread(ref, options);
-      if (draft) {
-        const drafts = useComposerDraftStore.getState();
-        const session = drafts.getDraftSession(draft.draftId);
-        if (session?.environmentId === id && session.projectId === projectId && session.environmentSelection !== "manual") {
-          drafts.setDraftThreadContext(draft.draftId, { environmentSelection: "manual" });
-        }
-        closeChannel();
-      }
-      else notify("Could not open a draft for this project.");
-    } catch { notify("Check your connection and project before starting a chat."); }
-  };
+  const query = useEnvironmentQuery(
+    enabled && roomId ? serverEnvironment.workflowsLive({ environmentId: id, input: {} }) : null,
+  );
+  const known = new Set(
+    room.items.flatMap((item) => [
+      ...(item.previousRuns ?? []),
+      ...(item.runId ? [item.runId] : []),
+    ]),
+  );
+  const runs =
+    query.data?.runs.filter(
+      (r) =>
+        r.workflow.endsWith(projectSuffix(projectId)) &&
+        (r.tags?.includes("room-" + roomId) || known.has(r.runId)),
+    ) ?? [];
   const options = new Map<string, string>();
   for (const chat of usable) {
-    if (!book.book.rooms[nativeKey(chat)]) options.set(nativeKey(chat), chat.group?.name ?? chat.title);
+    if (!book.book.rooms[nativeKey(chat)])
+      options.set(nativeKey(chat), chat.group?.name ?? chat.title);
   }
   const refresh = book.refresh;
-  const poll = useEffectEvent(() => { if (!pending && !document.hidden && !book.error) refresh(); });
+  const poll = useEffectEvent(() => {
+    if (!pending && !document.hidden && !book.error) refresh();
+  });
   useEffect(() => {
     if (!roomId) return;
     const timer = window.setInterval(poll, 30_000);
     return () => window.clearInterval(timer);
   }, [roomId]);
-  const alert = (book.problem || book.error || notice) && <div className="dc-line dc-pad">
-    <span role="alert">{book.problem || book.error || notice}</span>
-    <button className="dc-subtle" onClick={() => { notify(""); refresh(); }}>Reload</button>
-  </div>;
-  if (!book.ready) return alert || <p className="dc-pad">Loading channels…</p>;
-  const destination = view === "plans" || view === "settle" ? view : "conversation";
-  if (!roomId) return <div className="dc-panel dc-pad dc-scroll">
-    {alert}
-    {view === "settle" && <strong>Choose a channel or native folder to settle its chats.</strong>}
-    {view === "plans" && <strong>Choose a channel or native folder to open its workplans.</strong>}
-    <form className="dc-box" onSubmit={async e => {
-      e.preventDefault();
-      if (!valid || duplicate(valid) || pending) return;
-      const key = "group-" + randomUUID();
-      if (await book.save({ name: valid, members: [], items: [] }, key)) openChannel(ref, key, destination, valid, request);
-    }}>
-      <strong>Create a channel</strong>
-      <label>Channel path · use “ / ” for a subchannel
-        <input value={path} placeholder="Engineering / Releases" onChange={e => setPath(e.target.value)}/>
-      </label>
-      {valid && duplicate(valid) && <small>That channel already exists.</small>}
-      <button className="dc-primary" disabled={!valid || duplicate(valid) || pending}>Create channel</button>
-    </form>
-    {[false, true].map(archived => <section className="dc-panel" key={String(archived)}>
-      <strong>{archived ? "Archived channels" : "Shared channels"}</strong>
-      {Object.entries(book.book.rooms).filter(([, r]) => !!r.archived === archived).map(([key, r]) =>
-        <div className="dc-line" key={key}>
-          <button className="dc-row" onClick={() => openChannel(ref, key, destination, r.name, request)}>
-            <HashIcon size={15}/>{r.name || options.get(key) || key} · {r.members.length} agents · {r.items.length} items
-          </button>
-          <button className="dc-subtle" disabled={pending} onClick={() => void book.save({ ...r, archived: !archived }, key)}>
-            {archived ? "Restore" : "Archive"}
-          </button>
-        </div>)}
-    </section>)}
-    <details><summary>Start from a native folder or chat · {options.size}</summary>
-      {[...options].map(([key, text]) => <button key={key} className="dc-row"
-        onClick={() => openChannel(ref, key, destination, text, request)}>{text}</button>)}
-    </details>
-  </div>;
-  return <>
-    <div className="dc-line dc-wrap dc-strip">
-      <HashIcon size={18}/><strong className="dc-fill">{title}</strong>
-      {(["conversation", "plans", "settle"] as const).map(tab => <button className="dc-subtle" key={tab}
-        aria-pressed={view === tab} onClick={() => setView(tab)}>
-        {tab === "plans" ? "Workplans · " + room.items.length : tab === "settle" ? "Settle" : "Conversation"}
-      </button>)}
-      <button aria-label="Refresh channel" title="Refresh channel" disabled={pending} onClick={refresh}><RefreshCwIcon size={15}/></button>
-      <button aria-label="Toggle members" title="Toggle members" aria-pressed={rail} onClick={() => setRail(!rail)}><UsersIcon size={18}/></button>
+  const alert = (book.problem || book.error) && (
+    <div className="dc-panel dc-notice dc-pad">
+      <span role="alert">{book.problem || book.error}</span>
+      <button className="dc-subtle" onClick={refresh}>
+        Reload
+      </button>
     </div>
-    {alert}
-    {room.archived && <div className="dc-line dc-pad">Archived · active jobs continue.
-      <button className="dc-primary" disabled={pending} onClick={() => void save({ ...room, archived: false })}>Restore channel</button>
-    </div>}
-    <div className="dc-room-body">
-      <div className="dc-discussion" hidden={view !== "conversation"}>
-        <Conversation id={id} projectId={projectId} members={available} targets={selected} open={open} request={request}
-          cwd={cwd} roomId={roomId} room={room} save={save} pending={pending}/>
+  );
+  if (!book.ready || target.view === "recent")
+    return (
+      <>
+        {roomId && (
+          <ChannelHeader target={target} project={project.title} environment={environmentLabel} />
+        )}
+        {alert || <p className="dc-pad">Loading channels…</p>}
+      </>
+    );
+  const destination = view === "chats" || view === "settle" ? view : "conversation";
+  if (!roomId)
+    return (
+      <div className="dc-panel dc-pad dc-scroll">
+        {alert}
+        {view === "settle" && (
+          <strong>Choose a channel or native folder to settle its chats.</strong>
+        )}
+        {view === "chats" && <strong>Choose a channel or native folder to see its chats.</strong>}
+        {[false, true].map((archived) => (
+          <section className="dc-panel" key={String(archived)}>
+            <strong>{archived ? "Archived channels" : "Shared channels"}</strong>
+            {Object.entries(book.book.rooms)
+              .filter(([, r]) => !!r.archived === archived)
+              .map(([key, r]) => (
+                <div className="dc-line" key={key}>
+                  <button
+                    className="dc-row"
+                    onClick={() => openChannel(ref, key, destination, r.name)}
+                  >
+                    <HashIcon size={15} />
+                    {r.name || options.get(key) || key} · {lists.get(key)?.length ?? 0} {gt`Chats`}
+                  </button>
+                  <button
+                    className="dc-subtle"
+                    disabled={pending}
+                    onClick={() => void save({ ...r, archived: !archived }, key)}
+                  >
+                    {archived ? "Restore" : "Archive"}
+                  </button>
+                </div>
+              ))}
+          </section>
+        ))}
+        <details>
+          <summary>Start from a native folder or chat · {options.size}</summary>
+          {[...options].map(([key, text]) => (
+            <button
+              key={key}
+              className="dc-row"
+              onClick={() => openChannel(ref, key, destination, text)}
+            >
+              {text}
+            </button>
+          ))}
+        </details>
       </div>
-      <div className="dc-pad dc-panel dc-scroll dc-main" hidden={view !== "plans"}>
-        <TerminalTarget id={id} projectId={projectId}/>
-        <Workplans projectId={projectId} id={id} root={project.workspaceRoot} roomId={roomId} cwd={cwd}
-          room={room} save={save} threads={usable} close={closeChannel} pending={pending || !!room.archived}/>
-      </div>
-      {view === "settle" && <div className="dc-pad dc-panel dc-scroll dc-main">
-        <Settlement project={project} roomId={roomId} room={room} save={save} threads={threads}
-          runs={runs} pending={pending || !!room.archived} configure={() => show("settings", true)} open={open}/>
-      </div>}
-      {rail && <aside className="dc-panel dc-roster dc-scroll">
-        <strong>Agents · {members.length}/6</strong>
-        {members.map(a => {
-          const thread = usable.find(t => t.id === a.threadId);
-          const checked = selected.includes(a);
-          return <div key={a.threadId} className="dc-member">
-            <label className="dc-line"><input type="checkbox" checked={checked} disabled={!thread || !!room.archived}
-              onChange={() => setTargets([...selected.filter(item => item !== a), ...(checked ? [] : [a])].map(item => item.threadId))}/>
-              <span className="dc-avatar">{a.name[0]?.toUpperCase()}</span><strong>@{a.name}</strong></label>
-            <small>{thread ? thread.modelSelection.model + (thread.hasPendingApprovals || thread.hasPendingUserInput ? " · Needs input"
-              : threadRuntimeIsActive(thread.runtime) ? " · Working" : " · Idle") : "Unavailable"}</small>
-            <button className="dc-row" disabled={!thread} onClick={() => void open(a.threadId)}>{thread?.title ?? "Archived"}</button>
-            <div className="dc-line">
-              <button className="dc-subtle" onClick={() => { rememberMember(JSON.stringify(a)); pick(a.threadId); setName(a.name); }}>Rename</button>
-              <button className="dc-subtle" disabled={pending || !!room.archived} onClick={() => void save({ ...room,
-                past: [...(room.past ?? []).filter(m => m.threadId !== a.threadId), a],
-                members: members.filter(m => m !== a) })}>Remove</button>
-            </div>
-          </div>;
-        })}
-        <form className="dc-panel" onSubmit={async e => {
-          e.preventDefault();
-          if (!candidate || room.archived || memberChanged) return;
-          if (await save({ ...room, members: [...members.filter(m => m.threadId !== memberId), { name: alias, threadId: candidate.id }],
-            past: (room.past ?? []).filter(m => m.threadId !== memberId) })) {
-            setName(""); pick(""); rememberMember(undefined);
-            setTargets([...new Set([...selected.map(a => a.threadId), candidate.id])]);
+    );
+  const detail = pane && typeof pane === "object" ? byId.get(pane.threadId) : undefined;
+  const paneLabel = pane === "chats" ? gt`Chats` : detail ? gt`Thread details` : gt`Agents`;
+  const openDiscussion = (chatId?: string) => {
+    showPane(sheet ? null : "chats");
+    if (chatId) selectChat(target, chatId);
+    else openChannel(ref, roomId, "new", title);
+  };
+  const sidebar = pane && (
+    <aside className="dc-panel dc-roster" aria-label={paneLabel}>
+      <div className="dc-line dc-rail-head">
+        {!sheet && pane === "chats" && (
+          <button aria-label={gt`Agents`} onClick={() => showPane("agents")}>
+            <ArrowLeftIcon size={16} />
+          </button>
+        )}
+        {detail && (
+          <button
+            aria-label={back === "chats" ? gt`Chats` : gt`Agents`}
+            onClick={() => showPane(back)}
+          >
+            <ArrowLeftIcon size={16} />
+          </button>
+        )}
+        <strong
+          className={
+            !sheet && conversation && selected
+              ? "dc-rail-label dc-fill drag-region leading-(--workspace-topbar-height)"
+              : "dc-rail-label dc-fill"
           }
-        }}>
-          <label>Working chat
-            <select value={memberId} onChange={e => {
-              const thread = usable.find(t => t.id === e.target.value);
-              rememberMember(JSON.stringify(members.find(m => m.threadId === thread?.id) ?? null));
-              pick(thread?.id ?? "");
-              setName(thread ? members.find(m => m.threadId === thread.id)?.name ?? localName(thread.id) : "");
-            }}>
-              <option value="">Choose a chat</option>
-              {usable.map(t => <option key={t.id} value={t.id}>{t.title} · {t.modelSelection.model} · {t.id.slice(-6)}</option>)}
-            </select>
-          </label>
-          {memberChanged && <p role="alert">Another client changed this agent. Select the chat again to reload it.</p>}
-          <input onFocus={() => { if (memberBaseline === undefined) rememberMember(JSON.stringify(named ?? null)); }} placeholder="Agent name" aria-label="Agent name" maxLength={32} value={name} onChange={e => setName(e.target.value)}/>
-          <button className="dc-primary" disabled={pending || !!room.archived || (!named && members.length >= 6) ||
-            memberChanged || !candidate || !aliasPattern.test(alias) || members.some(m => m.threadId !== memberId && m.name.toLowerCase() === alias.toLowerCase())}>
-            {named ? "Save name" : "Add agent"}</button>
-          <button type="button" className="dc-subtle" disabled={pending || !!room.archived} onClick={() => void createChat()}>New working chat</button>
-          <small>Save the first message, then choose that chat here. Each agent keeps its own T3 history.</small>
-        </form>
-        {!!room.past?.length && <details><summary>Previous agents</summary>
-          {room.past.map(m => <button key={m.threadId} className="dc-row" onClick={() => void open(m.threadId)}>@{m.name}</button>)}
-        </details>}
-        <strong>Channel activity</strong>
-        {room.items.filter(i => !["done", "cancelled"].includes(i.stage)).map(item =>
-          <button key={item.id} className="dc-row" onClick={() => setView("plans")}>{item.title} · {item.stage}</button>)}
-        {runs.slice(0, 8).map(r => <button key={r.runId} className="dc-row" onClick={() => {
-          closeChannel(); void navigate({ to: "/workflows", search: { env: id, run: r.runId } });
-        }}>{r.title} · {r.status}</button>)}
-        <button className="dc-subtle" onClick={() => show("jobs")}>Jobs & approvals</button>
-        <button className="dc-subtle" onClick={() => show("settings")}>Integrations</button>
-        <button className="dc-subtle" onClick={() => show("settings", true)}>Worktree cleanup</button>
-        {!book.book.rooms[roomId] && <button className="dc-primary" disabled={pending} onClick={() => void save(room)}>Save channel</button>}
-        {!room.archived && <details>
-          <summary>Channel settings</summary>
-          <label>Shared channel path
-            <input value={path} onFocus={() => { if (renaming === undefined) { rename(title); setPath(title); } }}
-              onChange={e => setPath(e.target.value)}/>
-          </label>
-          {renaming !== undefined && renaming !== title && <p role="alert">The channel name changed. Reload before renaming.</p>}
-          <button className="dc-subtle" disabled={pending || !valid || duplicate(valid) || renaming !== title || valid === title}
-            onClick={async () => { if (valid && await save({ ...room, name: valid })) rename(undefined); }}>Rename or move</button>
-          <small>Native folders retain their names. Archiving hides only this channel. Jobs and working chats stay active.</small>
-          <button className="dc-subtle" disabled={pending} onClick={() => void save({ ...room, archived: true })}>Archive channel</button>
-        </details>}
-      </aside>}
-    </div>
-  </>;
+        >
+          {paneLabel}
+          {pane === "chats" ? " · " + listed.length : detail ? "" : " · " + participants.size}
+        </strong>
+        {sheet && (
+          <button aria-label={gt`Close`} onClick={() => showPane(null)}>
+            <XIcon size={16} />
+          </button>
+        )}
+      </div>
+      <div className="dc-panel dc-scroll dc-rail-content" key={detail?.id ?? paneLabel}>
+        {pane === "chats" && (
+          <button className="dc-subtle" disabled={!!room.archived} onClick={() => openDiscussion()}>
+            + {gt`New chat`}
+          </button>
+        )}
+        {pane === "chats" ? (
+          <>
+            <button
+              className="dc-subtle"
+              aria-pressed={showSettled}
+              onClick={() => setShowSettled(!showSettled)}
+            >
+              {showSettled ? gt`Hide settled chats` : gt`Show settled chats`}
+            </button>
+            {!listed.length && <p>{gt`No active chats. Start a new chat above.`}</p>}
+            {listed.map((row) => {
+              const { thread, settled, legacy } = row;
+              const showMenu = (event: MouseEvent) =>
+                void menu(event, thread, {
+                  navigate: (ref) => openDiscussion(ref.threadId),
+                  settled,
+                  settle: () => toggleSettled(row),
+                  reopen: () => toggleSettled(row),
+                  disableTriage: pending || !!room.archived,
+                });
+              const detachable =
+                legacy?.attachedThreadId === thread.id ||
+                room.linked?.includes(thread.id) ||
+                (!!thread.group && nativeKey(thread) === roomId && !legacy);
+              return (
+                <div
+                  key={thread.id}
+                  className="dc-chat-detail"
+                  {...dragChat(thread.id)}
+                  data-current={thread.id === selected}
+                  onContextMenu={showMenu}
+                  onKeyDown={openContextMenuFromKeyboard}
+                >
+                  <div className="dc-line">
+                    <button
+                      className="dc-row"
+                      aria-current={selected === thread.id ? "page" : undefined}
+                      onClick={() => openDiscussion(thread.id)}
+                    >
+                      <span className="dc-fill">
+                        <strong dir="auto" title={thread.title}>
+                          {thread.title || gt`New chat`}
+                        </strong>
+                        <small>
+                          {settled ? gt`Settled` : gt`Active`} · {thread.modelSelection.model}
+                        </small>
+                      </span>
+                    </button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={gt`Thread actions for ${{ title: thread.title || gt`New chat` }}`}
+                      title={gt`Thread actions`}
+                      aria-haspopup="menu"
+                      onClick={showMenu}
+                    >
+                      <EllipsisIcon />
+                    </Button>
+                    <button
+                      aria-label={gt`Thread details`}
+                      title={gt`Thread details`}
+                      onClick={() => inspect(thread.id)}
+                    >
+                      <ChevronRightIcon size={16} />
+                    </button>
+                  </div>
+                  <div className="dc-line dc-wrap">
+                    <button
+                      className="dc-subtle"
+                      disabled={pending || !!room.archived}
+                      onClick={() => void toggleSettled(row)}
+                    >
+                      {settled ? gt`Reopen` : gt`Settle chat`}
+                    </button>
+                    {detachable && (
+                      <button
+                        className="dc-subtle"
+                        disabled={pending || !!room.archived}
+                        onClick={() => void detach(row)}
+                      >{gt`Detach chat`}</button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {showSettled && older.unloadedCount(threads) > 0 && (
+              <button
+                className="dc-subtle"
+                disabled={older.loading}
+                onClick={() =>
+                  retryOlder ? older.retry() : setLimit(limit + THREAD_LIST_SETTLED_PAGE_COUNT)
+                }
+              >
+                {older.loading ? gt`Loading…` : retryOlder ? gt`Retry` : gt`Show more`}
+              </button>
+            )}
+            <button
+              className="dc-subtle"
+              onClick={() => {
+                setRail(null);
+                setView("settle");
+              }}
+            >{gt`Bulk settle…`}</button>
+            <button
+              className="dc-subtle"
+              onClick={() => {
+                setRail(null);
+                setView("tasks");
+              }}
+            >
+              {gt`Tasks`} · {room.items.length}
+            </button>
+          </>
+        ) : detail ? (
+          <>
+            <strong dir="auto">{detail.title}</strong>
+            <dl className="dc-thread-info">
+              <dt>{gt`Model`}</dt>
+              <dd>{detail.modelSelection.model}</dd>
+              <dt>{gt`Environment`}</dt>
+              <dd>{environmentLabel}</dd>
+              {detail.branch && (
+                <>
+                  <dt>{gt`Branch`}</dt>
+                  <dd>{detail.branch}</dd>
+                </>
+              )}
+              <dt>{detail.worktreePath ? gt`Worktree` : gt`Workspace`}</dt>
+              <dd>{detail.worktreePath ?? project.workspaceRoot}</dd>
+            </dl>
+            <button
+              className="dc-primary"
+              disabled={!!detail.archivedAt}
+              onClick={() => void open(detail.id)}
+            >{gt`Open chat`}</button>
+          </>
+        ) : (
+          <>
+            {[...participants.values()].map(({ name, thread }) => (
+              <button className="dc-row" key={name} onClick={() => inspect(thread.id)}>
+                <span className="dc-avatar">{name[0]?.toUpperCase()}</span>
+                <span className="dc-fill">
+                  <strong>@{name}</strong>
+                  <small>{thread.modelSelection.model}</small>
+                  {thread.worktreePath && (
+                    <small title={thread.worktreePath}>
+                      {gt`Worktree`} · {thread.branch || thread.worktreePath}
+                    </small>
+                  )}
+                  <small>
+                    {thread.archivedAt
+                      ? gt`Archived`
+                      : thread.hasPendingApprovals || thread.hasPendingUserInput
+                        ? gt`Needs input`
+                        : threadRuntimeIsActive(thread.runtime)
+                          ? gt`Working`
+                          : gt`Idle`}
+                  </small>
+                </span>
+              </button>
+            ))}
+            {!participants.size && <p>{gt`Agents appear here when they work in this channel.`}</p>}
+            <details>
+              <summary>{gt`Channel tools`}</summary>
+              <div className="dc-panel">
+                <button className="dc-subtle" disabled={pending} onClick={refresh}>
+                  <RefreshCwIcon size={14} /> {gt`Refresh channels`}
+                </button>
+                {roomChats(room).map(
+                  (chat) =>
+                    chat.legacy && (
+                      <details
+                        key={chat.id}
+                        open={history === chat.id}
+                        onToggle={(event) => {
+                          if (event.currentTarget.open) setHistory(chat.id);
+                          else
+                            setHistory((previous) => (previous === chat.id ? undefined : previous));
+                        }}
+                      >
+                        <summary>
+                          {chat.title || chat.legacy.source} · {chat.legacy.posts}
+                        </summary>
+                        {history === chat.id && <Timeline id={id} cwd={cwd} legacy={chat.legacy} />}
+                      </details>
+                    ),
+                )}
+                {roomChats(room).some((c) => c.posts?.some((p) => !p.to.length)) && (
+                  <details>
+                    <summary>{gt`Notes`}</summary>
+                    {roomChats(room)
+                      .flatMap((c) => c.posts ?? [])
+                      .filter((p) => !p.to.length)
+                      .map((p) => (
+                        <p key={p.id} dir="auto">
+                          {p.text}
+                        </p>
+                      ))}
+                  </details>
+                )}
+                <button className="dc-subtle" onClick={() => setView("tasks")}>
+                  {gt`Tasks`} · {room.items.length}
+                </button>
+                <button className="dc-subtle" onClick={() => show("jobs")}>
+                  Jobs & approvals
+                </button>
+                <button className="dc-subtle" onClick={() => show("settings")}>
+                  Integrations
+                </button>
+                <button className="dc-subtle" onClick={() => show("settings", true)}>
+                  Worktree cleanup
+                </button>
+                {runs.slice(0, 8).map((r) => (
+                  <button
+                    key={r.runId}
+                    className="dc-row"
+                    onClick={() => {
+                      closeChannel();
+                      void navigate({ to: "/workflows", search: { env: id, run: r.runId } });
+                    }}
+                  >
+                    {r.title} · {r.status}
+                  </button>
+                ))}
+              </div>
+            </details>
+            {!book.book.rooms[roomId] && (
+              <button className="dc-primary" disabled={pending} onClick={() => void save(room)}>
+                Save channel
+              </button>
+            )}
+            {!room.archived && (
+              <details>
+                <summary>Channel settings</summary>
+                <label>
+                  {gt`Channel name`}
+                  <input
+                    value={path}
+                    onFocus={() => {
+                      if (renaming === undefined) {
+                        rename(title);
+                        setPath(title);
+                      }
+                    }}
+                    onChange={(e) => setPath(e.target.value)}
+                  />
+                </label>
+                {renaming !== undefined && renaming !== title && (
+                  <p role="alert">The channel name changed. Reload before renaming.</p>
+                )}
+                <button
+                  className="dc-subtle"
+                  disabled={
+                    pending || !valid || duplicate(valid) || renaming !== title || valid === title
+                  }
+                  onClick={async () => {
+                    if (valid && (await save({ ...room, name: valid }))) rename(undefined);
+                  }}
+                >{gt`Rename`}</button>
+                <small>
+                  Native folders retain their names. Archiving hides only this channel. Jobs and
+                  working chats stay active.
+                </small>
+                <button
+                  className="dc-subtle"
+                  disabled={pending}
+                  onClick={() => void save({ ...room, archived: true })}
+                >
+                  Archive channel
+                </button>
+              </details>
+            )}
+          </>
+        )}
+      </div>
+      <ChannelUsage project={project} agents={agents} participants={participants} />
+    </aside>
+  );
+  const controls = (
+    <>
+      <Button
+        variant="ghost-muted"
+        size="sm"
+        aria-pressed={!nativeOpen && pane === "chats"}
+        title={gt`Chats` + " · " + activeRows.length}
+        aria-label={gt`Chats`}
+        onClick={() => showPane(!nativeOpen && pane === "chats" ? null : "chats")}
+      >
+        <MessagesSquareIcon />
+        <span className="dc-chats-label">
+          {gt`Chats`} · {activeRows.length}
+        </span>
+      </Button>
+      {conversation && current && !room.archived && (
+        <Button
+          variant="ghost-muted"
+          size="icon-sm"
+          disabled={pending}
+          aria-label={current.settled ? gt`Reopen` : gt`Settle chat`}
+          title={current.settled ? gt`Reopen` : gt`Settle chat`}
+          onClick={() => void toggleSettled(current)}
+        >
+          {current.settled ? <RotateCcwIcon /> : <CheckCheckIcon />}
+        </Button>
+      )}
+      <Button
+        variant="ghost-muted"
+        size="icon-sm"
+        aria-label={gt`Agents`}
+        title={gt`Agents`}
+        aria-pressed={!nativeOpen && pane === "agents"}
+        onClick={() => showPane(sheet && !nativeOpen && pane === "agents" ? null : "agents")}
+      >
+        <UsersIcon />
+      </Button>
+    </>
+  );
+  return (
+    <>
+      {(!conversation || !selected) && (
+        <ChannelHeader
+          target={target}
+          project={project.title}
+          environment={environmentLabel}
+          title={title}
+        >
+          {!conversation && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title={gt`Back to chat`}
+              aria-label={gt`Back to chat`}
+              onClick={() => setView("conversation")}
+            >
+              <ArrowLeftIcon />
+            </Button>
+          )}
+          {controls}
+        </ChannelHeader>
+      )}
+      {alert}
+      {moveDialog}
+      {room.archived && (
+        <div className="dc-panel dc-notice dc-pad">
+          Archived · active jobs continue.
+          <button
+            className="dc-primary"
+            disabled={pending}
+            onClick={() => void save({ ...room, archived: false })}
+          >
+            Restore channel
+          </button>
+        </div>
+      )}
+      <div className="dc-room-body">
+        {conversation && (
+          <div className="dc-discussion">
+            {selected && (
+              <ThreadHeaderExtras
+                value={
+                  <div className="dc-thread-controls">
+                    <button
+                      className="dc-thread-channel"
+                      title={title}
+                      onClick={() => openChannel(ref, undefined, "directory")}
+                    >
+                      <HashIcon size={14} />
+                      <span>{title}</span>
+                    </button>
+                    {controls}
+                  </div>
+                }
+              >
+                <ThreadPanelSlot value={{ content: sidebar, detailsOpen, toggleDetails }}>
+                  {children}
+                </ThreadPanelSlot>
+              </ThreadHeaderExtras>
+            )}
+          </div>
+        )}
+        {view === "tasks" && (
+          <div className="dc-pad dc-panel dc-scroll dc-main">
+            <TerminalTarget id={id} projectId={projectId} />
+            <Workplans
+              projectId={projectId}
+              id={id}
+              root={project.workspaceRoot}
+              roomId={roomId}
+              cwd={cwd}
+              room={room}
+              save={save}
+              close={closeChannel}
+              pending={pending || !!room.archived}
+            />
+          </div>
+        )}
+        {view === "settle" && (
+          <div className="dc-pad dc-panel dc-scroll dc-main">
+            <Settlement
+              project={project}
+              roomId={roomId}
+              room={room}
+              save={save}
+              threads={threads}
+              runs={runs}
+              pending={pending || !!room.archived}
+              configure={() => show("settings", true)}
+              open={open}
+            />
+          </div>
+        )}
+        {!sheet && (!conversation || !selected) && sidebar}
+        {sheet && sidebar && !nativeOpen && !detailsOpen && (
+          <RightPanelSheet open animationDurationMs={0} onClose={() => showPane(null)}>
+            <div className="dc-workspace dc-channel-sheet">{sidebar}</div>
+          </RightPanelSheet>
+        )}
+      </div>
+    </>
+  );
 }
-

@@ -1,3 +1,4 @@
+import type { NamedModel } from "./ThreadExtras";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
 import {
@@ -110,6 +111,7 @@ export type ComposerCommandItem =
       label: string;
       description: string;
       modelSearchText: string;
+      preset?: NamedModel;
     };
 
 // Mounting every row only gets slow well past this; below it, plain rows cost less than a list.

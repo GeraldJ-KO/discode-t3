@@ -6,6 +6,10 @@ export const github = {
   repository: "", // owner/repo enables GitHub
   routes: [], // optional channel teams by target branch, see README
   reviewer: "", // optional GitHub login to restrict intake to direct review requests
+  // Use "all", "me" (the GitHub token owner), "none", or an array of GitHub logins.
+  readyAuthors: "all",
+  draftAuthors: "none",
+  requireComment: false, // automatically post COMMENT reviews and resolve verified fixes
   publish: false, // enable interactive publication approvals
   pollMinutes: 0,
   webhook: false,

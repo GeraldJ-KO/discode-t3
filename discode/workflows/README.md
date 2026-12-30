@@ -2,22 +2,44 @@
 
 Install on each T3 server that should run jobs. The scripts use stock T3 0.1.18 workflow globals, the project's default agent or named models, and Node built-ins. Choose one automation host per GitHub repository and per Wrike folder or unfiltered inbox. Installing the same source on several hosts can duplicate jobs.
 
+## Set up GitHub reviews
+
+**Developer tools → Pull requests** shows the open PR count for the selected checkout, including drafts. A plus sign means the host has more results. **Reviewing** appears while an agent is working.
+
+Click **Review** beside an open GitHub PR to start a review or revisit one. Clicking during a review opens the running chat. Clicking again after it finishes requests another pass in the same chat, even at the same commit. Settled and archived chats reopen. Without a configured GitHub workflow, this is a local chat review and requires the agent to have access to the diff.
+
+With a saved GitHub workflow, the button uses the same reviewer, history and publication policy as scheduled reviews. It bypasses automatic author, draft and requested-reviewer filters for that request. It needs a saved chat for command output and the host credentials described below. You can choose the command terminal in Reviews. The first assigned reviewer runs the conversation and checks every listed focus area. An existing conversation keeps its original model.
+
+**Upgrading an existing setup** — Inspect the installed source and save review settings again to install the new workflow. Old runs and chats remain available. The new workflow starts tracking a PR on its first review after the upgrade. Unattended reopening of archived chats requires a T3 server with workflow thread reopening support. With an older server, click **Review** to reopen and run the review from Discode.
+
+To pick the destination, save a **Review channel** in **Developer tools → Reviews → Reviewer setup**. The exact target branch takes priority over the blank rule. If no channel is assigned, Discode uses or creates **Reviews**. With no saved setup it uses the project default model. A missing or archived assigned channel must be fixed in setup.
+
+### Scheduled reviews and workflow runs
+
+1. Choose the project in the left rail and open **Developer tools → Reviews**. Select one trusted host for the repository and enable T3 Workflows if prompted. Confirm the project and GitHub.com repository (`owner/repo`).
+2. In **Host credentials**, choose a saved chat for command output and save a GitHub access token with read access to repository contents and pull requests. The token is shared by the host user’s projects. Posting or resolving discussions requires pull request write access.
+3. In **Reviewer setup**, turn on **Automatic reviews** for a one-minute interval, or leave it off for manual reviews. Set **Ready for review** and **Draft PRs** separately. For example, choose **Everyone** for ready PRs and **Only me** for drafts. Enter a **Review prompt** and optionally select agents. Leave the requested reviewer and target branch blank unless you want additional restrictions. Keep **Ask before starting agents** unchecked for unattended reviews. Inspect the generated workflow and choose **Save review settings**.
+4. The first poll records existing PRs without reviewing the backlog. Subsequent polls check new and previously reviewed PRs. A new head, target branch change or draft status change triggers another review. A PR already picked up for your requested login stays tracked if GitHub clears the request. Author, draft and branch filters still apply. To stop polling, turn off **Automatic reviews** and save. Webhooks are independent.
+5. To run the workflow for an existing matching PR, use **Reviews → Review now** and enter its number. Review now reruns a completed review. Select **Force review** to cancel an active review and start over. The workflow still applies author, draft, branch and requested-reviewer filters. Select a command terminal if prompted and submit. **Review history** shows the project’s jobs and pending decisions.
+
+**Only me** means the account that owns the automation host’s GitHub token. If the host uses a shared token, choose **Specific authors** and enter your own GitHub username. Separate multiple logins with commas. **No one** disables automatic reviews for that PR state. Saving broader filters records newly included existing PRs on the next poll so they don’t all start reviews at once.
+
 ## Set up in Discode
 
 1. Choose a trusted host with at least one saved chat. In **Integrations & cleanup**, choose the environment, enable Workflows and select a registered Git project. Review the base branch, choose the integrations and inspect the generated source before installing. Leave polling, hooks and publishing off for the initial sync.
 2. Use **Host credentials** for the keys listed below. Check each new terminal for success. The files belong to the host OS user and are shared across its projects. Removing workflows leaves credentials in place. Use **Remove** separately to revoke local access and revoke the token at the provider if needed.
-3. From **Jobs**, select the matching host and automation project. Fetch ready PRs or active assignments to browse up to 500 items without starting reviews or implementations. Select an item to populate its ID or start a full sync with the ID empty. Review the server's **Workflows → Needs you** inbox for decisions.
-4. Manual starts use Node.js and the matching `t3` CLI on the terminal PATH, plus PowerShell 7.3+ on Windows automation hosts. Use **Command terminal** in Jobs or Host credentials to choose the saved chat that displays command output. Host confirmation returns a run ID. If it times out, check the terminal and Jobs before retrying with the same key. Editing or reopening a manual request generates a new key. Scheduled polls run in T3 and need no open client.
+3. From **Jobs**, select the matching host and automation project. Fetch matching PRs or active assignments to browse up to 500 items without starting reviews or implementations. Select an item to populate its ID or start a full sync with the ID empty. Review the server's **Workflows → Needs you** inbox for decisions.
+4. Manual starts use Node.js and the matching `t3` CLI on the terminal PATH, plus PowerShell 7.3+ on Windows automation hosts. On Windows, GitHub reviews can also use the desktop launcher in the T3 home directory with Windows PowerShell. Use **Command terminal** in Jobs or Host credentials to choose the saved chat that displays command output. Host confirmation returns a run ID. If it times out, check the terminal and Jobs before retrying with the same key. Editing or reopening a manual request generates a new key. Scheduled polls run in T3 and need no open client.
 
 Each managed installation is one workflow file per project. Each definition carries a project suffix. Use the command generated by Jobs for those installations. Only one managed project per host can claim a GitHub repository, a Wrike folder or the whole unfiltered Wrike inbox. Resolve conflicting manual installations before switching. Finish or cancel active jobs before replacement or removal.
 
 ## Route work to channels
 
-In a project channel, add named agents to the room, then open **Integrations** for that host and repository. Add a review team or ticket route. Pick a channel, select up to six members in order and enter shared rules or individual focus areas. Project-only rules can use locally named chats. Save after changing members or models. The saved rule copies the names and models, without chat history. Removing or archiving a channel does not stop its saved jobs. Remove the rule or disable its integration separately.
+Create any named agents you want to use, then open **Integrations** for that host and repository. Add a review team or ticket route. Pick a channel, select up to six members in order and enter shared rules or individual focus areas. Project-only rules can use locally named chats. Save after changing members or models. The saved rule copies the names and models, without chat history. Removing or archiving a channel does not stop its saved jobs. Remove the rule or disable its integration separately.
 
-- GitHub matches the exact target branch. A blank rule covers remaining branches. Without a fallback, only matching branches are reviewed. Each reviewer reads the same pinned diff independently in its own workflow thread. One decision covers the combined review.
+- GitHub matches the exact target branch. A blank rule covers remaining branches. Without a fallback, only matching branches are reviewed. A PR has one review chat per managed project and repository. Follow-ups check previous findings and look for new bugs using the current pinned comparison and, when available, the changes since the previous head.
 - Wrike matches direct API folder IDs. To split the inbox across repositories, set distinct IDs for every project. Tasks without a direct folder, including some subtasks, and tasks with several direct folders are skipped in this mode. A single blank rule or no rules covers the entire inbox. The first member triages, plans and builds. Additional members review the worktree independently.
-- New rules ask before starting agents. Turn that off for automatic intake. Implementation and outbound writes still require separate approvals. Without any rules, the project default handles eligible items automatically.
+- The default GitHub reviewer starts automatically. Additional teams and ticket rules ask before starting agents. Turn that off for automatic intake. Implementation and outbound writes require separate approvals unless automatic review comments are enabled. Without any rules, the project default handles eligible items automatically.
 
 **Jobs** shows recent runs, links to the channel and opens the native workflow decision inbox. Use **This channel only** to filter runs. Manual sync still checks all configured routes for the selected project. The first full sync after changing branch or folder filters records newly included backlog items without launching agents. Use a targeted start to include one immediately.
 
@@ -41,7 +63,7 @@ The following unsuffixed commands apply to a manual installation for one registe
 
    | Source | Local configuration | Credential file |
    | --- | --- | --- |
-   | GitHub.com | Set `github.repository` to `owner/repo`. Optional `reviewer` limits reviews to PRs directly requesting that login. | `github-token` with read access to pull requests and contents for that repository |
+   | GitHub.com | Set `github.repository` to `owner/repo`. Set `readyAuthors` and `draftAuthors` to `"all"`, `"none"`, `"me"` or an array of GitHub usernames. Optional `reviewer` limits reviews to PRs directly requesting that login. | `github-token` with read access to pull requests and contents for that repository |
    | Wrike | Set `wrike.enabled` to `true` and use your API host in `wrike.host`. | `wrike-token` for your account with workspace read access |
 
    Enable only sources whose data you can share with this server and its agent provider. T3 persists workflow inputs, webhook deliveries, step results and agent threads. External writes are disabled by default.
@@ -79,9 +101,15 @@ Workplans optionally take an `assignees` array of one to six objects with `name`
 
 Repeated syncs deduplicate work. To replace a single job even for the same assignment or head, add `"force":true` to its input and use a fresh key. This cancels any active job for that item. For a paused step, use **Resume** to continue the existing run. If its version is retired, restore the old definition first. Changing a team, publication setting or project can invalidate a pending run. Inspect the previous run for side effects before starting a replacement.
 
-- GitHub reviews eligible open, non-draft PRs. The reviewer gets the pinned comparison, marked partial beyond 100,000 characters. A sync cancels obsolete reviews when a PR closes, becomes a draft, changes head or leaves the reviewer filter.
+- By default GitHub reviews ready PRs from everyone and skips drafts. A change between draft and ready can trigger a review even without a new commit. The reviewer gets the pinned comparison, marked partial beyond 100,000 characters. A superseded comparison cannot be published. A new comparison waits for an active reviewer to finish so it can continue the same chat.
 - Wrike uses the [current contact](https://developers.wrike.com/reference/getcontactsempty) and [active assignments](https://developers.wrike.com/reference/gettasksempty), including subtasks. A sync cancels work that leaves that set. Edits alone do not create new tickets. Changed task text detected before implementation requires a new plan.
 - Wrike tickets and manual workplans go through triage, clarification when needed, planning and approval. Answer in **Workflows → Needs you**. **Implement** launches the builder in a new worktree and a separate reviewer there. Cancelling leaves local files intact.
+
+## Automatic review comments
+
+Turn on **Always post a review comment** in **Reviewer setup** (or set `github.requireComment` to `true`) to authorize a GitHub comment after every completed review, including a clean review. The workflow posts the report directly. It never approves, requests changes or merges in this mode. This setting takes precedence over **Allow writes after approval** for reviews only.
+
+Follow-ups check unresolved inline discussions created by this workflow. Verified fixes are resolved automatically in this mode. Partial comparisons, missing evidence and uncertain fixes leave discussions open. Other reviewers’ discussions are left alone. With only **Allow writes after approval** enabled, review the proposed resolutions alongside the comment before approving publication. With both options off, reports stay local.
 
 ## Publish with approval
 

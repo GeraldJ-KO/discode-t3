@@ -12,7 +12,7 @@ import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
-import { T } from "gt-react";
+import { T, useGT } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
@@ -47,18 +47,75 @@ import { ThreadDetailsThreadIssueRows } from "./ThreadDetailsIssueRows";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { cn } from "../../lib/utils";
-import { SlidersHorizontalIcon } from "lucide-react";
+import { ArrowLeftIcon, SlidersHorizontalIcon } from "lucide-react";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
-import { Menu, MenuPopup } from "../ui/menu";
+import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Button } from "../ui/button";
+import { ScrollArea } from "../ui/scroll-area";
+import { workspaceAreaProps } from "../../lib/workspaceFocus";
+
+type DetailsDock = { onBack: () => void; sheet: boolean };
+
+function ThreadDetailsFrame({
+  dock,
+  ...props
+}: ComponentProps<typeof ThreadDetailsCard> & { dock: DetailsDock | undefined }) {
+  const gt = useGT();
+  if (!dock) return <ThreadDetailsCard {...props} />;
+  const { threadRef, children, onContextMenu } = props;
+  return (
+    <div
+      {...workspaceAreaProps("details", 3, gt`Thread details`)}
+      data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
+      data-density="full"
+      data-thread-details-panel="inline"
+      className="flex min-h-0 flex-1 flex-col bg-sidebar"
+      onContextMenu={onContextMenu}
+    >
+      <div
+        className={cn(
+          "flex h-(--workspace-topbar-height) shrink-0 items-center gap-1 border-b border-border px-2 [-webkit-app-region:no-drag]",
+          !dock.sheet && "pr-[calc(var(--workspace-controls-right)+5rem)]",
+        )}
+      >
+        <Button variant="ghost-muted" size="icon-xs" aria-label={gt`Back`} onClick={dock.onBack}>
+          <ArrowLeftIcon />
+        </Button>
+        <span className="min-w-0 flex-1 truncate text-xs font-medium">{gt`Thread details`}</span>
+        <Menu>
+          <MenuTrigger
+            render={
+              <Button
+                variant="ghost-muted"
+                size="icon-xs"
+                aria-label={gt`Choose what to show`}
+                title={gt`Choose what to show`}
+              />
+            }
+          >
+            <SlidersHorizontalIcon />
+          </MenuTrigger>
+          <MenuPopup align="start">
+            <ThreadDetailsItemsMenuItems />
+          </MenuPopup>
+        </Menu>
+      </div>
+      <ScrollArea scrollFade className="min-h-0 flex-1">
+        {children("full")}
+      </ScrollArea>
+    </div>
+  );
+}
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
   "anchor" | "handle"
 > {
+  dock?: DetailsDock | undefined;
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -175,7 +232,8 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   };
 
   return (
-    <ThreadDetailsCard
+    <ThreadDetailsFrame
+      dock={props.dock}
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
@@ -406,6 +464,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           </>
         );
       }}
-    </ThreadDetailsCard>
+    </ThreadDetailsFrame>
   );
 }

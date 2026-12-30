@@ -1,9 +1,11 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ReactNode } from "react";
 import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
 import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
 import { useThreadPreviewState } from "../../previewStateStore";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
+import { PreviewPanelShell } from "../preview/PreviewPanelShell";
 
 type ChatRightPanelProps = Omit<
   RightPanelTabsProps,
@@ -16,6 +18,7 @@ type ChatRightPanelProps = Omit<
   | "widthStorageKey"
 > & {
   readonly threadRef: ScopedThreadRef;
+  readonly fallback?: ReactNode;
   readonly sheet: boolean;
   readonly maximized: boolean;
   readonly workspaceLayoutElement: HTMLElement | null;
@@ -32,6 +35,7 @@ type ChatRightPanelProps = Omit<
 export function ChatRightPanel(props: ChatRightPanelProps) {
   const {
     threadRef,
+    fallback,
     sheet,
     workspaceLayoutElement,
     widthStorageKey,
@@ -44,15 +48,24 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
   const inlineSize = usePreviewPanelInlineSize({
     container: workspaceLayoutElement,
     widthStorageKey,
+    defaultWidth: fallback != null ? 360 : undefined,
   });
   const previewState = useThreadPreviewState(threadRef);
   const resolvePreviewRuntimeTabId = (tabId: string) =>
     previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);
   if (!sheet) {
+    if (fallback != null && !tabs.open) {
+      return (
+        <PreviewPanelShell mode="inline" inlineSize={inlineSize} workspaceArea>
+          {fallback}
+        </PreviewPanelShell>
+      );
+    }
     return (
       <RightPanelTabs
         {...tabs}
         mode="inline"
+        keepWidth={fallback != null}
         maximized={maximized}
         inlineSize={inlineSize}
         previewSessions={previewState.sessions}

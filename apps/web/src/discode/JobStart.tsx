@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import type { WorkflowRun } from "@t3tools/contracts/workflow";
 import { useEnvironmentQuery } from "../state/query";
@@ -22,11 +23,13 @@ const Inbox = Schema.Struct({ total: Schema.Int, items: Schema.Array(Schema.Stru
   id: Schema.String, title: Schema.String, roomId: Schema.optional(Schema.String), runId: Schema.NullOr(Schema.String),
 })) });
 
-export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, projectId }: {
+export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, projectId, review }: {
+  review?: boolean;
   projectId?: ProjectId | undefined;
   roomId?: string | undefined;
   suffix: string; workflow: JobName; id: EnvironmentId; runs: readonly WorkflowRun[]; inspect: (run: string) => void;
 }) {
+  const gt = useGT();
   const [item, setItem] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -49,7 +52,7 @@ export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, 
   const sync = workflow.endsWith("-sync");
   const list = github ? "discode-github-list" : "discode-wrike-list";
   const latest = runs.find(r => r.workflow === list + suffix && r.status === "completed");
-  const preview = useEnvironmentQuery(!isPlan && !isCreate && latest ?
+  const preview = useEnvironmentQuery(!review && !isPlan && !isCreate && latest ?
     serverEnvironment.workflowRun({ environmentId: id, input: { runId: latest.runId } }) : null);
   const rows = preview.data?.run.result;
   const [search, find] = useState("");
@@ -61,9 +64,9 @@ export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, 
     : isCreate ? { folderId: item, ...fields }
     : isUpdate ? { taskId: item, ...fields, ...(status ? { status } : {}) }
     : isLink ? { taskId: item, prUrl: url }
-    : item ? { ...(github ? { number: Number(item) } : { taskId: item }), force } : {};
+    : item ? { ...(github ? { number: Number(item), rerun: true } : { taskId: item }), force } : {};
   const valid = isPlan ? title.trim() && description.trim()
-    : ((!item && sync) || (github ? /^[1-9]\d{0,9}$/.test(item) : /^[a-zA-Z0-9_-]+$/.test(item))) &&
+    : ((!item && sync && !review) || (github ? /^[1-9]\d{0,9}$/.test(item) : /^[a-zA-Z0-9_-]+$/.test(item))) &&
       (!isCreate || title.trim()) && (!isUpdate || Object.keys(fields).length || status) &&
       (!isLink || /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(url));
   const json = JSON.stringify(input).replace(/['\u2018\u2019\u201a\u201b]/g,
@@ -94,9 +97,9 @@ export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, 
   }}>
     <fieldset disabled={host.busy} className="dc-box">
       <TerminalTarget id={id} projectId={projectId}/>
-      {!isPlan && !isCreate && <div>
+      {!review && !isPlan && !isCreate && <div>
         <button className="dc-subtle" type="button" disabled={!!host.disabled || host.busy} onClick={() => void fetchRows()}>
-          {fetchKey && !host.busy ? "Retry fetch with same key" : github ? "Fetch ready pull requests" : "Fetch active Wrike assignments"}
+          {fetchKey && !host.busy ? "Retry fetch with same key" : github ? gt`Fetch matching pull requests` : "Fetch active Wrike assignments"}
         </button>
         {fetchId && <button type="button" className="dc-subtle" onClick={() => inspect(fetchId)}>Inspect fetch</button>}
         {latest && latest.runId !== fetchId && fetchId && <small>Showing a previous fetch until the new results arrive.</small>}
@@ -118,11 +121,12 @@ export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, 
       </div>}
       <fieldset disabled={attempted} onChange={renew}>
         {!isPlan && <label>{github ? "PR number" : isCreate ? "Wrike folder ID" : "Wrike task ID"}
-          <input maxLength={128} value={item} placeholder={sync ? "Blank checks for new items" : ""}
+          <input maxLength={128} value={item} placeholder={review ? "123" : sync ? "Blank checks for new items" : ""}
             onChange={e => { setItem(e.target.value.trim()); setForce(false); }}/>
         </label>}
         {sync && item && <label className="dc-line"><input type="checkbox" checked={force}
-          onChange={e => setForce(e.target.checked)}/>Cancel any active job for this item and start it again</label>}
+          onChange={e => setForce(e.target.checked)}/>{github ? gt`Force review` : "Cancel any active job for this item and start it again"}</label>}
+        {github && item && <small>{gt`Force review cancels any active review for this PR and reviews the same commit again. Repository filters still apply.`}</small>}
         {(isPlan || isCreate || isUpdate) && <>
           <label>Title<input value={title} placeholder={isUpdate ? "Leave unchanged" : ""} maxLength={128} onChange={e => setTitle(e.target.value)}/></label>
           <label>{isPlan ? "Workplan brief" : "Task description"}
@@ -142,7 +146,7 @@ export default function JobStart({ workflow, id, suffix, runs, inspect, roomId, 
     <small>Uses the automation project on {host.hostName}. Starts t3 in a new terminal in {host.thread ?? "a saved chat"}. Keep secrets out of job inputs. External writes require approval.</small>
     <div className="dc-line dc-wrap">
       {!sent && <button className="dc-primary" disabled={!valid || !!host.disabled || host.busy}>
-        {attempted ? host.busy && lastAction === "start" ? "Starting…" : "Retry with same key" : "Start on " + host.hostName}
+        {attempted ? host.busy && lastAction === "start" ? "Starting…" : "Retry with same key" : github && item ? force ? gt`Force review` : gt`Review now` : "Start on " + host.hostName}
       </button>}
       {sent && <button type="button" className="dc-subtle" onClick={() => inspect(sent)}>Inspect run</button>}
       {attempted && <button type="button" className="dc-subtle" disabled={host.busy} onClick={renew}>
