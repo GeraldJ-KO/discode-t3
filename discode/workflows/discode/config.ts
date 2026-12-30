@@ -4,6 +4,7 @@ export const baseRef = "origin/main";
 
 export const github = {
   repository: "", // owner/repo enables GitHub
+  useGitHubCli: false, // use the host's active github.com login instead of github-token
   routes: [], // optional channel teams by target branch, see README
   reviewer: "", // optional GitHub login to restrict intake to direct review requests
   // Use "all", "me" (the GitHub token owner), "none", or an array of GitHub logins.

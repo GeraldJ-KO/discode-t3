@@ -189,6 +189,11 @@ function Editor({ id, source, refresh, suffix, root, others, projectId, initialR
           <label>Repository <input value={github.repository} placeholder={reviews ? "owner/repo" : "owner/repo · blank disables"} onChange={e =>
             set({ ...draft, github: { ...github, repository: e.target.value.trim() } })}/></label>
           <label className="dc-line">
+            <input type="checkbox" checked={!!github.useGitHubCli} onChange={e =>
+              set({ ...draft, github: { ...github, useGitHubCli: e.target.checked } })}/>
+            {gt`Use the host’s active GitHub CLI login for this repository`}
+          </label>
+          <label className="dc-line">
             <input type="checkbox" checked={github.pollMinutes > 0} onChange={e =>
               set({ ...draft, github: { ...github, pollMinutes: e.target.checked ? 1 : 0 } })}/>
             {gt`Automatic reviews`}
@@ -301,7 +306,7 @@ function Definitions({ id, projectId, roomId, reviews, close }: HostProps) {
       {live.error && <p role="alert">{live.error}</p>}
       {saved && !ready && !live.isPending && !query.isPending &&
         <p role="alert">Reviewer unavailable. Check the installed definition in Workflows.</p>}
-      {!reviewing && <small>{gt`Use one host per repository. Save a GitHub token with read access to contents and pull requests in Host credentials.`}</small>}
+      {!reviewing && <small>{gt`Use one host per repository. Choose GitHub CLI below or save a token in Host credentials. Both require read access to contents and pull requests.`}</small>}
     </>}
     {(!reviews || project) && <Credentials reviews={reviews} key={project?.id} id={id} projectId={project?.id} />}
     {!reviews && project && <button className="dc-subtle" onClick={() => window.dispatchEvent(new CustomEvent("discode:jobs", {

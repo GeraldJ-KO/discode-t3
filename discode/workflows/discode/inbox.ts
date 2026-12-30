@@ -1,11 +1,27 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { workflowName, project, baseRef, github, wrike } from "./config.ts";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 export async function secret(file: "github-token" | "github-hook-secret" | "wrike-token") {
-  const value = (await readFile(join(homedir(), ".config", "discode", file), "utf8")).trim();
+  if (file === "github-token" && github.useGitHubCli) {
+    const { stdout } = await promisify(execFile)(
+      "gh", ["auth", "token", "--hostname", "github.com"], { timeout: 10_000, windowsHide: true },
+    ).catch(() => ({ stdout: "" }));
+    const token = stdout.trim();
+    if (!token) throw new Error("Sign in to GitHub.com with gh on the automation host or select a dedicated token in Reviewer setup.");
+    return token;
+  }
+  const value = await readFile(join(homedir(), ".config", "discode", file), "utf8")
+    .then(text => text.trim())
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      if (file === "github-token") throw new Error("Save a GitHub token in Host credentials or enable the host’s GitHub CLI login in Reviewer setup.");
+      throw new Error(`Save ${file} in Host credentials on the automation host.`);
+    });
   if (!value) throw new Error(`Empty Discode credential file: ${file}`);
   return value;
 }

@@ -23,6 +23,7 @@ const Config = Schema.Struct({
   project: Schema.String,
   baseRef: Schema.String,
   github: Schema.Struct({
+    useGitHubCli: Schema.optional(Schema.Boolean),
     requireComment: Schema.optional(Schema.Boolean),
     ...trigger, repository: Schema.String, reviewer: Schema.String,
     readyAuthors: Schema.optional(AuthorFilter), draftAuthors: Schema.optional(AuthorFilter),
