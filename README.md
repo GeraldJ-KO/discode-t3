@@ -1,3 +1,58 @@
+# Discode for T3 Code
+
+Discode is an unofficial frontend for T3 Code. It groups chats by project and channel across machines and adds developer tools for pull requests, reviews, and GitHub Actions. The desktop app supplies the server, your account, and your existing connections.
+
+## Build on a MacBook with T3 Code installed
+
+1. Open **Terminal** and run `git --version`. If macOS offers to install the command line tools, finish that installation first. Run `vp --version` to check for [Vite+](https://viteplus.dev/guide/). If it’s missing, install it and open a new Terminal window.
+
+   ```sh
+   curl -fsSL https://vite.plus | bash
+   ```
+
+2. Clone this repository and build the desktop frontend.
+
+   ```sh
+   mkdir -p ~/Projects
+   cd ~/Projects
+   git clone https://github.com/GeraldJ-KO/discode-t3.git
+   cd discode-t3
+   sh ./build-discode.sh
+   ```
+
+   The script installs workspace dependencies with `vp i`, then runs `vp build --config vite.discode.config.ts` in `apps/web`. It verifies the Discode build and prints the absolute path to **`apps/web/dist`**. You can close Terminal after it finishes.
+
+3. Save unsent work in T3 Code. In the macOS menu bar, choose **View → Use Custom Frontend…**. Paste the printed folder path, or choose **Browse…** and press **⌘⇧G** to paste it. Select the folder containing `index.html`. Choose **Trust and Use** only if you trust this checkout. A custom frontend can access your chats and run commands with your desktop permissions.
+
+4. Look for the project rail, **Channels**, and **Developer tools**. T3 Code remembers the folder, so keep the checkout in place. No second T3 server, development server, or `.env` file is needed.
+
+### Connect the MacBook to your other machines
+
+Sign into T3 Connect in the desktop app and connect to the environments you already use. Sessions connected to the same environment share its channel directory automatically. For matching projects on different machines, open the project menu, choose **Chat defaults and project sync → Channel sync**, and assign trusted machines to the same **Personal** or **Work** group on each client. The default is **This machine only**.
+
+To keep automated PR reviews on an always-on server, verify the **PR review host** under **Developer tools → Reviews**. Leave an existing server installation in place. See [channel sync and automation setup](discode/workflows/README.md).
+
+### Update or switch back
+
+Save unsent work first. T3 Code watches the build folder and may reload during a rebuild.
+
+```sh
+cd ~/Projects/discode-t3
+git pull --ff-only origin main
+sh ./build-discode.sh
+```
+
+- **Restore the original UI** with **View → Restore Bundled Frontend**, even if the custom page is blank.
+- **Missing menu or incompatible build** — Check **About T3 Code** against the version in [apps/web/package.json](apps/web/package.json) and see [desktop frontend compatibility and recovery](docs/user/custom-frontends.md).
+- **Stock sidebar after building** — Confirm you selected the printed `dist` folder and used the Discode script. Plain `vp build` uses the upstream frontend. If you previously switched layouts, choose **Use Discode sidebar**.
+- **Connection override error** — Remove `VITE_HTTP_URL` and `VITE_WS_URL` from your shell and local environment files, then rebuild. The desktop app provides the connection settings.
+
+On Windows, run **Build Discode.cmd** and select the printed folder in T3 Code. See the [Windows guide](discode/windows/README.md) for the isolated installer.
+
+---
+
+## Upstream T3 Code
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

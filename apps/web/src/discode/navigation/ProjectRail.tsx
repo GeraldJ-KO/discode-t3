@@ -77,6 +77,7 @@ export function ProjectRail(props: {
           for (const url of props.readyReviews.get(key) ?? []) ready.add(url);
           const stats = activity.get(key);
           if (!stats) continue;
+          if (!online.includes(member.environmentId)) continue;
           running += stats.running;
           if (!stats.unread.length && !stats.requests.length) continue;
           const notices = projectChatNotices(stats, books.get(key) ?? []);

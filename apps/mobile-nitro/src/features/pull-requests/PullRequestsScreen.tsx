@@ -65,6 +65,7 @@ import {
   pullRequestListNotices,
 } from "./pullRequestList.ts";
 import { PullRequestListFilters, usePullRequestListFilters } from "./PullRequestListFilters.tsx";
+import { GitHubActions } from "./GitHubActions.tsx";
 import {
   pullRequestRowMenu,
   pullRequestRowsWritableAtom,
@@ -304,26 +305,35 @@ export function PullRequestsScreen() {
       }),
   });
   const filtersNode = (
-    <PullRequestListFilters
-      filters={filters}
-      savedViewsMenu={
-        <SavedViewsChip
-          key="saved-views"
-          list="pullRequest"
-          matches={pullRequestViewMatches}
-          scope={{ environmentId, controls, query }}
-          suggestedName={
-            controls.involvement === "reviewing" ? m(msg("PRs Requesting My Review")) : ""
-          }
-          onApply={(view) => {
-            void listControls.applyView(view);
-            const viewQuery = view.query.trim();
-            searchField.setText(viewQuery);
-            setQuery(viewQuery);
-          }}
-        />
-      }
-    />
+    <>
+      <GitHubActions
+        projects={allProjects.filter(
+          (project) =>
+            connectedIds.has(project.environmentId) &&
+            (!controls.projectId || controls.projectId === project.id),
+        )}
+      />
+      <PullRequestListFilters
+        filters={filters}
+        savedViewsMenu={
+          <SavedViewsChip
+            key="saved-views"
+            list="pullRequest"
+            matches={pullRequestViewMatches}
+            scope={{ environmentId, controls, query }}
+            suggestedName={
+              controls.involvement === "reviewing" ? m(msg("PRs Requesting My Review")) : ""
+            }
+            onApply={(view) => {
+              void listControls.applyView(view);
+              const viewQuery = view.query.trim();
+              searchField.setText(viewQuery);
+              setQuery(viewQuery);
+            }}
+          />
+        }
+      />
+    </>
   );
 
   // Show cached entries immediately even before an environment finishes reconnecting; only show

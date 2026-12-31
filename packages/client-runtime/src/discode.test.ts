@@ -4,6 +4,11 @@ import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 import {
   Room,
+  channelReplica,
+  deriveDirectory,
+  projectChannels,
+  rebaseRoom,
+  stampRoom,
   appendChatPost,
   bindRecipient,
   channelChats,
@@ -23,6 +28,7 @@ import {
   reviewThreadId,
   withChat,
 } from "./discode.ts";
+import { scopedProjectKey } from "./environment/scoped.ts";
 import { presentThreadShell } from "./state/models.ts";
 import { v2ThreadShell } from "./state/orchestrationV2TestFixtures.ts";
 
@@ -206,4 +212,60 @@ it("keeps one review conversation per checkout and GitHub pull request", () => {
   expect(reviewThreadId({ ...pr, repository: "org/other" })).not.toBe(threadId);
   expect(reviewThreadId({ ...pr, projectId: "second" })).not.toBe(threadId);
   expect(reviewThreadId({ ...pr, number: 43 })).not.toBe(threadId);
+});
+
+it("merges independent edits from stale sessions without resurrecting detached chats", () => {
+  const decode = Schema.decodeUnknownSync(Room);
+  const before = decode({ members: [], items: [], name: "QA", linked: ["removed"] });
+  const theirs = decode({ ...before, name: "Testing", linked: ["theirs"] });
+  const ours = decode({ ...before, linked: ["removed", "ours"], archived: true });
+  expect(rebaseRoom(before, ours, theirs)).toMatchObject({
+    name: "Testing",
+    archived: true,
+    linked: ["theirs", "ours"],
+  });
+  expect(rebaseRoom(before, { ...ours, name: "Other" }, theirs)).toBeNull();
+});
+
+it("converges after concurrent rename and archive without copying private content or stale links", () => {
+  const a = { environmentId: EnvironmentId.make("work"), projectId: ProjectId.make("one") };
+  const b = { environmentId: EnvironmentId.make("docker"), projectId: ProjectId.make("two") };
+  const ka = scopedProjectKey(a),
+    kb = scopedProjectKey(b);
+  const decode = Schema.decodeUnknownSync(Room);
+  const room = stampRoom(
+    "channel",
+    undefined,
+    decode({
+      members: [],
+      items: [],
+      name: "QA",
+      linked: ["old"],
+      posts: [{ id: "private", at: "2026-01-01", text: "private", to: [] }],
+    }),
+    "a",
+  );
+  const books = new Map([[ka, [{ rooms: { channel: room } }]]]);
+  const directory = () => deriveDirectory([b, a], books)[0]!;
+  const copy = decode(channelReplica({}, directory(), kb)!.room);
+  expect(JSON.stringify(copy)).not.toContain("private");
+  expect(copy.linked).toBeUndefined();
+  expect(copy.sync?.peers[ka]?.ids).toEqual(["old"]);
+  const named = stampRoom("channel", room, { ...room, name: "Tests", linked: [] }, "a");
+  const closed = stampRoom("channel", copy, { ...copy, archived: true }, "b");
+  books.set(ka, [{ rooms: { channel: named } }]);
+  books.set(kb, [{ rooms: { channel: closed } }]);
+  const merged = directory();
+  for (const key of [ka, kb]) {
+    const local = books.get(key)![0]!.rooms;
+    const updated = decode(channelReplica(local, merged, key)!.room);
+    expect(updated).toMatchObject({ name: "Tests", archived: true });
+    books.set(key, [{ rooms: { channel: updated } }]);
+  }
+  expect(books.get(kb)![0]!.rooms.channel.sync?.peers[ka]?.ids).toEqual([]);
+  for (const key of [ka, kb])
+    expect(channelReplica(books.get(key)![0]!.rooms, directory(), key)).toBeNull();
+  books.delete(ka);
+  const offline = projectChannels([directory()], [a, b], books, [], new Set([ka]));
+  expect(offline[0]?.sources.find((s) => s.ref === a)?.missing).toEqual([]);
 });

@@ -1,120 +1,131 @@
 import {
-  ChannelCatalog,
   channelReplica,
+  deriveDirectory,
+  projectChannels,
   type ChannelDefinition,
 } from "@t3tools/client-runtime/discode";
 import { scopeProjectRef, scopedProjectKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/models";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { AuthFilesystemWriteScope } from "@t3tools/contracts/auth";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toastManager } from "../components/ui/toast";
-import { useLocalStorage, writeLocalStorageValue } from "../hooks/useLocalStorage";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import { projectEnvironment } from "../state/projects";
 import { useAtomCommand } from "../state/use-atom-command";
-import { useRoomBook } from "./roomState";
+import { useQuietThreadShells } from "../state/entities";
+import { useConnectedEnvironmentIds } from "../state/environments";
+import { useEnvironmentScope } from "../state/session";
+import { cacheChannelIndex, useChannelIndex, useRoomBook } from "./roomState";
+import { DirectoryWatch } from "./DirectoryWatch";
+import { useDirectoryGroups } from "./directoryGroups";
 
-const key = "discode.channels.v1";
-type Catalog = typeof ChannelCatalog.Type;
-const update = (change: (channels: Catalog) => Catalog) =>
-  writeLocalStorageValue(key, change, [] as Catalog, ChannelCatalog, { keepRejected: true });
-
-export function publishChannel(serverKey: string, ref: ScopedProjectRef, id: string, name: string) {
-  update((channels) => [
-    ...channels,
-    {
-      serverKey,
-      id,
-      name,
-      archived: false,
-      delivered: [scopedProjectKey(ref)],
-    },
-  ]);
-}
-
-export function changeChannel(ref: ScopedProjectRef, id: string, name: string, archived: boolean) {
-  const source = scopedProjectKey(ref);
-  update((channels) =>
-    channels.map((channel) =>
-      (channel.localIds?.[source] ?? channel.id) === id && channel.delivered.includes(source)
-        ? { ...channel, name, archived, delivered: [source] }
-        : channel,
-    ),
+export function useProjectChannels(members: readonly ScopedProjectRef[]) {
+  const books = useChannelIndex(members.map(scopedProjectKey));
+  const threads = useQuietThreadShells();
+  const online = useConnectedEnvironmentIds();
+  const offline = new Set(
+    members.filter((p) => !online.includes(p.environmentId)).map(scopedProjectKey),
   );
+  return projectChannels(deriveDirectory(members, books), members, books, threads, offline);
 }
 
-function delivered(definition: ChannelDefinition, destination: string, localId: string) {
-  update((channels) =>
-    channels.map((channel) =>
-      channel.serverKey === definition.serverKey &&
-      channel.id === definition.id &&
-      channel.name === definition.name &&
-      channel.archived === definition.archived &&
-      !channel.delivered.includes(destination)
-        ? {
-            ...channel,
-            delivered: [...channel.delivered, destination],
-            ...(localId === channel.id
-              ? {}
-              : { localIds: { ...channel.localIds, [destination]: localId } }),
-          }
-        : channel,
-    ),
-  );
-}
-
-function SyncRoom({
+function Replica({
   project,
   cwd,
-  channel,
-  failed,
+  directory,
+  threads,
 }: {
   project: ScopedProjectRef;
   cwd: string;
-  channel: ChannelDefinition;
-  failed: () => void;
+  directory: readonly ChannelDefinition[];
+  threads: ReadonlyMap<ThreadId, EnvironmentThreadShell> | undefined;
 }) {
   const gt = useGT();
+  const { environmentId, projectId } = project;
+  const writable = useEnvironmentScope(environmentId, AuthFilesystemWriteScope);
   const open = useAtomCommand(projectEnvironment.openScratch);
-  const directory = useRoomBook(project.environmentId, project.projectId, cwd, channel.id);
-  const started = useRef(false);
+  const book = useRoomBook(environmentId, projectId, cwd, "");
+  const {
+    ready,
+    pending,
+    book: { rooms },
+  } = book;
+  const destination = scopedProjectKey(project);
+  let next = null;
+  if (writable) {
+    for (const group of directory) {
+      next = channelReplica(rooms, group, destination, threads);
+      if (next) break;
+    }
+  }
+  const job = next && JSON.stringify([next.id, next.room.name, next.room.archived, next.room.sync]);
+  const busy = useRef(false);
+  const [revision, bump] = useState(0);
+  const [paused, pause] = useState<string | null>(null);
+  const failures = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep a local metadata-only index for disconnected checkouts.
+  useEffect(() => {
+    if (ready && !pending) cacheChannelIndex({ environmentId, projectId }, rooms);
+  }, [rooms, ready, pending, environmentId, projectId]);
+
   const sync = useEffectEvent(async () => {
-    if (started.current) return;
-    if (!cwd) {
-      started.current = true;
-      const result = await open({ environmentId: project.environmentId, input: {} });
-      if (result._tag !== "Success") started.current = false;
-      return;
-    }
-    if (directory.pending || (!directory.ready && !directory.problem)) return;
-    started.current = true;
-    const destination = scopedProjectKey(project);
-    const next = channelReplica(directory.book.rooms, channel, destination);
     if (
-      directory.ready &&
-      next !== "duplicate" &&
-      (next.room === null || (await directory.save(next.room, next.id)))
-    ) {
-      delivered(channel, destination, next.id);
+      busy.current ||
+      timer.current !== undefined ||
+      !job ||
+      !next ||
+      paused === job ||
+      (cwd && (!ready || pending))
+    )
+      return;
+    busy.current = true;
+    const ok = cwd
+      ? await book.save(next.room, next.id, true)
+      : (await open({ environmentId, input: {} }))._tag === "Success";
+    busy.current = false;
+    if (ok) {
+      failures.current = 0;
       return;
     }
-    failed();
-    toastManager.add({
-      type: "error",
-      title: gt`Could not sync channel`,
-      description: [
-        channel.name,
-        project.environmentId,
-        next === "duplicate" ? gt`That channel already exists.` : directory.problem,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    });
+    if (++failures.current >= 3) {
+      pause(job);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not sync channel`,
+        description: next.room.name,
+      });
+      return;
+    }
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      bump((n) => n + 1);
+    }, 300 * failures.current);
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Serialize revision-checked writes and retry from fresh books after races.
   useEffect(() => {
     void sync();
-  }, [directory.pending, directory.ready, directory.problem]);
+  }, [cwd, ready, pending, job, revision, paused]);
+  useEffect(() => {
+    const retry = () => {
+      failures.current = 0;
+      pause(null);
+      bump((n) => n + 1);
+    };
+    window.addEventListener("discode:retry-sync", retry);
+    return () => {
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
+      window.removeEventListener("discode:retry-sync", retry);
+    };
+  }, []);
   return null;
 }
 
@@ -127,45 +138,53 @@ export function ChannelSync({
   projects: readonly EnvironmentProject[];
   available: (ref: ScopedProjectRef) => boolean;
 }) {
-  const [channels] = useLocalStorage(key, [] as Catalog, ChannelCatalog);
-  const [skipped, skip] = useState<ReadonlySet<string>>(() => new Set());
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const retry = () => {
-      skip(new Set());
-      setAttempt((value) => value + 1);
-    };
-    window.addEventListener("discode:retry-sync", retry);
-    return () => window.removeEventListener("discode:retry-sync", retry);
-  }, []);
-  if (!channels.length) return null;
-  // One writer per checkout, even when reconnecting with several queued channels.
-  return groups.flatMap((group) =>
-    group.memberProjects.map((member) => {
-      const project = scopeProjectRef(member.environmentId, member.id);
-      if (member.archivedAt || !available(project)) return null;
-      const destination = scopedProjectKey(project);
-      const job = (item: ChannelDefinition) =>
-        JSON.stringify([destination, item.id, item.name, item.archived]);
-      const channel = channels.find(
-        (item) =>
-          item.serverKey === group.projectKey &&
-          !item.delivered.includes(destination) &&
-          !skipped.has(job(item)),
-      );
-      if (!channel) return null;
-      const cwd =
-        projects.find((p) => p.environmentId === member.environmentId && p.isScratch)
-          ?.workspaceRoot ?? "";
-      return (
-        <SyncRoom
-          key={JSON.stringify([job(channel), cwd, cwd ? null : attempt])}
-          project={project}
-          cwd={cwd}
-          channel={channel}
-          failed={() => skip((previous) => new Set(previous).add(job(channel)))}
-        />
-      );
-    }),
+  const books = useChannelIndex(null);
+  const threads = new Map<string, Map<ThreadId, EnvironmentThreadShell>>();
+  for (const thread of useQuietThreadShells()) {
+    const key = scopedProjectKey(thread);
+    const local = threads.get(key) ?? new Map<ThreadId, EnvironmentThreadShell>();
+    local.set(thread.id, thread);
+    threads.set(key, local);
+  }
+  const [realms] = useDirectoryGroups();
+  const online = useConnectedEnvironmentIds();
+  const scratch = new Map(
+    projects
+      .filter((p) => p.isScratch && !p.archivedAt && online.includes(p.environmentId))
+      .map((p) => [p.environmentId, p.workspaceRoot]),
+  );
+  return (
+    <>
+      {Array.from(scratch, ([environmentId, cwd]) => (
+        <DirectoryWatch key={environmentId} environmentId={environmentId} cwd={cwd} />
+      ))}
+      {groups.flatMap((group) => {
+        const refs = group.memberProjects
+          .filter((m) => !m.archivedAt)
+          .map((m) => scopeProjectRef(m.environmentId, m.id));
+        const directoryFor = (realm: "personal" | "work") => {
+          const peers = refs.filter((p) => realms[p.environmentId] === realm);
+          return peers.length > 1 ? deriveDirectory(peers, books) : [];
+        };
+        const directories = {
+          local: [],
+          personal: directoryFor("personal"),
+          work: directoryFor("work"),
+        };
+        return refs.map((ref) => {
+          if (!available(ref)) return null;
+          const cwd = scratch.get(ref.environmentId) ?? "";
+          return (
+            <Replica
+              key={scopedProjectKey(ref)}
+              project={ref}
+              cwd={cwd}
+              threads={threads.get(scopedProjectKey(ref))}
+              directory={directories[realms[ref.environmentId] ?? "local"]}
+            />
+          );
+        });
+      })}
+    </>
   );
 }

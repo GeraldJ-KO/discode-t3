@@ -21,11 +21,10 @@ import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import { writeLocalStorageValue } from "../hooks/useLocalStorage";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toastManager } from "../components/ui/toast";
 import { useWorkflowEnvironmentIds } from "../components/workflows/useWorkflowEnvironmentIds";
 import { useEnvironmentSettings } from "../hooks/useSettings";
-import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { newMessageId, randomUUID } from "../lib/utils";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import {
@@ -52,9 +51,9 @@ import { serverEnvironment } from "../state/server";
 import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useAgents } from "./agentAddress";
-import { publishChannel } from "./channelSync";
 import { openChannel } from "./directory";
 import { useRoomBook } from "./roomState";
+import { useAutomationHosts, useProjectGroup } from "./projectHosts";
 import { useChannelSend } from "./useChannelSend";
 import { useChannelWorkspace } from "./useChannelWorkspace";
 import { configFrom, projectSuffix, workflowFile } from "./workflowBundle";
@@ -62,6 +61,21 @@ import { configFrom, projectSuffix, workflowFile } from "./workflowBundle";
 type Request = { entry: EnvironmentPullRequestEntry; done: () => void };
 
 export default function ReviewChat({ entry, done }: Request) {
+  const group = useProjectGroup(entry);
+  const { github, pending } = useAutomationHosts(
+    group?.projectKey ?? "",
+    group?.memberProjectRefs ?? [],
+  );
+  if (pending && !github) return null;
+  return <PinnedReview entry={github ? { ...entry, ...github } : entry} done={done} />;
+}
+
+function PinnedReview({ entry, done }: Request) {
+  const [pinned] = useState(entry);
+  return <ReviewOnHost entry={pinned} done={done} />;
+}
+
+function ReviewOnHost({ entry, done }: Request) {
   const gt = useGT();
   const { environmentId, projectId } = entry;
   const projects = useProjects().filter((p) => p.environmentId === environmentId && !p.archivedAt);
@@ -171,7 +185,6 @@ function StartReview({
 }: Request & { project: EnvironmentProject; cwd: string }) {
   const gt = useGT();
   const { environmentId, projectId } = entry;
-  const groups = useSidebarProjectGroups();
   const actions = useThreadActions();
   const terminal = useQuietThreadShells().find(
     (t) =>
@@ -233,14 +246,6 @@ function StartReview({
         if (linked.includes(threadId)) return true;
         if (!(await directory.save({ ...destination.room, linked: [...linked, threadId] }, roomId)))
           return false;
-        if (!destination.id) {
-          const group = groups.find((g) =>
-            g.memberProjectRefs.some(
-              (m) => m.environmentId === environmentId && m.projectId === projectId,
-            ),
-          );
-          if (group) publishChannel(group.projectKey, ref, roomId, "Reviews");
-        }
         return true;
       };
       const open = (id: ThreadId) =>

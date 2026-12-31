@@ -13,25 +13,36 @@ export function useChannelChatOrder<T>(
   roomId: string,
   items: readonly T[],
   getId: (item: T) => string,
+  shared: { ids: readonly string[] | undefined; save: (ids: readonly string[]) => void },
 ) {
   return useSidebarOrder(
     "discode.channelChats.order.v1." + JSON.stringify([scopedProjectKey(project), roomId]),
     items,
     getId,
+    shared,
   );
 }
 
-export function useSidebarOrder<T>(key: string, items: readonly T[], getId: (item: T) => string) {
+export function useSidebarOrder<T>(
+  key: string,
+  items: readonly T[],
+  getId: (item: T) => string,
+  shared?: {
+    ids: readonly string[] | undefined;
+    save: (ids: readonly string[], moved: string) => void;
+  },
+) {
   const [saved, save] = useLocalStorage(key, [] as readonly string[], Order);
   const ids = items.map(getId);
-  const order = sidebarOrder(saved, ids);
+  const order = sidebarOrder(shared?.ids ?? saved, ids);
   const byId = new Map(items.map((item) => [getId(item), item]));
   const source = useRef<{ id: string; group: string } | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
 
   useEffect(() => {
-    if (order.length > saved.length) save((previous) => sidebarOrder(previous, ids));
-  }, [ids, order.length, saved.length, save]);
+    if (!shared?.ids && order.length > saved.length)
+      save((previous) => sidebarOrder(previous, ids));
+  }, [ids, order.length, saved.length, save, shared?.ids]);
 
   function end() {
     source.current = null;
@@ -69,7 +80,9 @@ export function useSidebarOrder<T>(key: string, items: readonly T[], getId: (ite
         event.stopPropagation();
         event.preventDefault();
         const side = edge(event);
-        save((previous) => moveSidebarItem(sidebarOrder(previous, ids), from.id, id, side));
+        const next = moveSidebarItem(order, from.id, id, side);
+        save(next);
+        shared?.save(next, from.id);
         end();
       },
       onDragEnd: end,

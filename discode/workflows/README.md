@@ -2,9 +2,29 @@
 
 Install on each T3 server that should run jobs. The scripts use stock T3 0.1.18 workflow globals, the project's default agent or named models, and Node built-ins. Choose one automation host per GitHub repository and per Wrike folder or unfiltered inbox. Installing the same source on several hosts can duplicate jobs.
 
+## Choose where work runs
+
+Open the project menu and choose **Chat defaults and project sync**. Set a default machine for new chats and optionally override it for this project. Use the arrow beside **New chat** to pick a different machine once. Existing chats stay on their original machine. If it disconnects, its chats show as offline and you can continue using other machines.
+
+Project sync is a per-machine preference on this client. **On demand** offers to add a missing checkout when you choose a chat host. **Automatic** clones missing repositories one at a time on that machine while Discode is open. It uses the destination machine’s Git access and leaves ignored files behind. **Manual** leaves project setup to you. Checkouts have independent branches, local changes and worktrees.
+
+### Share channels between Discode clients
+
+Connect each client to the same T3 environment to share its channels automatically. Tabs in the same browser notify each other when a channel changes. Other clients check the connected machine for updates. The connection can be local, remote or through T3 Connect.
+
+To copy the directory between machines, open **Chat defaults and project sync → Channel sync**. Set trusted machines with matching projects to **Personal** or **Work**. Use the same assignments on each client. **This machine only** is the default. Changing this preference on one client does not change it on another, and leaving a group does not erase copies already made. Keep personal and work machines in separate groups.
+
+Channel names, archive state, ordering and chat references can travel between machines. Messages, files, credentials and workflow definitions stay on their original host. People with access to the destination's scratch workspace can read the copied metadata. At least one open Discode client needs to connect to both machines for changes to cross between them. If the last client closes, synchronization resumes when one reconnects.
+
+Discode combines independent edits. If two sessions change the same field on the same machine and a save fails, review the refreshed value before retrying. Concurrent edits to the same field on separate machines converge on a single version. Archiving and restoring a channel both synchronize.
+
+### Automation hosts
+
+Choose the **PR review host** in **Developer tools → Reviews** and save the settings there. Scheduled reviews keep running there when you switch chats or close Discode. If the host disconnects, Discode keeps that assignment. To switch machines, disable reviews on the original machine, save, then configure the new machine. Review history and credentials stay on the original host. Wrike can run on another machine through **Integrations & cleanup**.
+
 ## Set up GitHub reviews
 
-**Developer tools → Pull requests** shows the open PR count for the selected checkout, including drafts. A plus sign means the host has more results. **Reviewing** appears while an agent is working.
+**Developer tools → Pull requests** shows the open PR count for the project, including drafts. A plus sign means the host has more results. **Reviewing** appears while an agent is working.
 
 Open the list to see the next scheduled check and each PR’s Discode review status. **Updated since review** means the current commit differs from the one reviewed. The next poll starts a follow-up if the PR matches the saved filters. Comments and label changes alone do not trigger another review. On older servers, the countdown appears after the client observes a scheduled poll, and detecting a changed commit may require opening the PR details.
 
@@ -67,23 +87,27 @@ The following unsuffixed commands apply to a manual installation for one registe
 2. Edit **the installed** `$dest/discode/config.ts`. Set `project` to the absolute Git root on that server and `baseRef` to the implementation base, typically `origin/main`. This enables manual workplans. Leave the other settings unchanged to keep both integrations off.
 3. For integrations, store each credential as a single line in a separate file under `~/.config/discode/` for the server OS user. Use a private folder (0700) and files (0600). Keep credentials out of workflow source, CLI inputs and tickets.
 
-   | Source | Local configuration | Credential file |
-   | --- | --- | --- |
+   | Source     | Local configuration                                                                                                                                                                                                    | Credential file                                                                                                                                            |
+   | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
    | GitHub.com | Set `github.repository` to `owner/repo`. Set `readyAuthors` and `draftAuthors` to `"all"`, `"none"`, `"me"` or an array of GitHub usernames. Optional `reviewer` limits reviews to PRs directly requesting that login. | `github-token` or set `github.useGitHubCli` to `true` to use the active GitHub.com login on the host. Both need read access to pull requests and contents. |
-   | Wrike | Set `wrike.enabled` to `true` and use your API host in `wrike.host`. | `wrike-token` for your account with workspace read access |
+   | Wrike      | Set `wrike.enabled` to `true` and use your API host in `wrike.host`.                                                                                                                                                   | `wrike-token` for your account with workspace read access                                                                                                  |
 
    Enable only sources whose data you can share with this server and its agent provider. T3 persists workflow inputs, webhook deliveries, step results and agent threads. External writes are disabled by default.
 
 To define a team manually, set `github.routes` or `wrike.routes` to an array like this. For Wrike, replace `main` with a direct folder ID. Replace the example provider and model with values on this server. Leave `roomId` empty for a project-only rule.
 
 ```ts
-[{
-  match: "main",
-  roomId: "",
-  approveStart: true,
-  rules: "Check migrations and rolling upgrades.",
-  assignees: [{ name: "reviewer", instanceId: "provider-id", model: "model-id", focus: "Rollback safety" }],
-}]
+[
+  {
+    match: "main",
+    roomId: "",
+    approveStart: true,
+    rules: "Check migrations and rolling upgrades.",
+    assignees: [
+      { name: "reviewer", instanceId: "provider-id", model: "model-id", focus: "Rollback safety" },
+    ],
+  },
+];
 ```
 
 ## Start jobs
@@ -107,8 +131,8 @@ Workplans optionally take an `assignees` array of one to six objects with `name`
 
 Repeated syncs deduplicate work. To replace a single job even for the same assignment or head, add `"force":true` to its input and use a fresh key. This cancels any active job for that item. For a paused step, use **Resume** to continue the existing run. If its version is retired, restore the old definition first. Changing a team, publication setting or project can invalidate a pending run. Inspect the previous run for side effects before starting a replacement.
 
-- By default GitHub reviews ready PRs from everyone and skips drafts. A change between draft and ready can trigger a review even without a new commit. The reviewer gets the pinned comparison, marked partial beyond 100,000 characters. A superseded comparison cannot be published. A new comparison waits for an active reviewer to finish so it can continue the same chat.
-- GitHub sync settles idle review chats after GitHub confirms a PR was closed or merged. This includes reviews saved before the first sync. The host needs the `t3` CLI connected to the same server. Busy chats and failed checks are retried on later polls. Reopening an eligible PR reuses its chat and review history.
+- By default GitHub reviews ready PRs from everyone and skips drafts. A change between draft and ready can trigger a review even without a new commit. Each PR gets a separate, detached Git worktree at its exact head commit. The project’s `origin` must match the GitHub repository and support non-interactive fetches. The reviewer compares the checkout with the merge base and checks changes since the last review. A new comparison waits for the current review to finish. A superseded comparison cannot be published.
+- GitHub sync settles idle review chats after GitHub confirms a PR was closed or merged. Polls also remove clean review worktrees for settled or archived chats. Busy chats and failed checks are retried on later polls. Local edits or a checkout changed by hand prevent automatic removal. Reopening an eligible PR reuses its chat and review history and recreates the checkout as needed. The host needs the `t3` CLI connected to the same server.
 - Wrike uses the [current contact](https://developers.wrike.com/reference/getcontactsempty) and [active assignments](https://developers.wrike.com/reference/gettasksempty), including subtasks. A sync cancels work that leaves that set. Edits alone do not create new tickets. Changed task text detected before implementation requires a new plan.
 - Wrike tickets and manual workplans go through triage, clarification when needed, planning and approval. Answer in **Workflows → Needs you**. **Implement** launches the builder in a new worktree and a separate reviewer there. Cancelling leaves local files intact.
 

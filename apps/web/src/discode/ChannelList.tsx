@@ -1,7 +1,4 @@
-import {
-  scopedProjectKey,
-  scopedThreadKey,
-} from "@t3tools/client-runtime/environment";
+import { scopedProjectKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   deriveThreadListShelves,
   partitionThreadList,
@@ -18,7 +15,16 @@ import { replaceComposerContextReferences } from "@t3tools/shared/composerContex
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { useGT } from "gt-react";
 import {
-  ChevronDownIcon, CornerDownRightIcon, EllipsisIcon, FolderIcon, HashIcon, MessageSquareIcon, PinIcon, PlusIcon, SquarePenIcon, XIcon,
+  ChevronDownIcon,
+  CornerDownRightIcon,
+  EllipsisIcon,
+  FolderIcon,
+  HashIcon,
+  MessageSquareIcon,
+  PinIcon,
+  PlusIcon,
+  SquarePenIcon,
+  XIcon,
 } from "lucide-react";
 import { Fragment, memo, useState, type MouseEvent } from "react";
 
@@ -30,14 +36,21 @@ import { useChannelIndex } from "./roomState";
 import { startChatDrag, endChatDrag } from "./navigation/chatDrag";
 import { useActiveRowReveal, type SidebarRouteReveal } from "../components/sidebar/routeReveal";
 import {
-  draftTerminalLabel, useDraftTerminalLabels, useSidebarDrafts,
+  draftTerminalLabel,
+  useDraftTerminalLabels,
+  useSidebarDrafts,
 } from "../components/sidebar/SidebarDraftBlock";
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { openContextMenuFromKeyboard } from "../contextMenuSource";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
-import { readThreadShells, useDelegatedUnderParent, useServerConfigEnvironmentIds } from "../state/entities";
+import {
+  readThreadShells,
+  useDelegatedUnderParent,
+  useServerConfigEnvironmentIds,
+} from "../state/entities";
+import { useConnectedEnvironmentIds } from "../state/environments";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { resolveThreadOpenRoute } from "../lib/sideChatPane";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
@@ -49,7 +62,12 @@ import { useSidebarOrder } from "./navigation/useSidebarOrder";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
 import {
-  channelKey, channelRef, chooseAction, useChannelActions, useChannelShortcuts, type Channel,
+  channelKey,
+  channelRef,
+  chooseAction,
+  useChannelActions,
+  useChannelShortcuts,
+  type Channel,
 } from "./channelActions";
 
 const ChannelRow = memo(function ChannelRow(props: {
@@ -69,7 +87,8 @@ const ChannelRow = memo(function ChannelRow(props: {
   const key = channelKey(thread);
   const localVisit = useUiStateStore((s) => s.threadLastVisitedAtById[key]);
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localVisit);
-  const { state, unread } = chatSignal([thread], () => lastVisitedAt);
+  const connected = useConnectedEnvironmentIds().includes(thread.environmentId);
+  const { state, unread } = chatSignal(connected ? [thread] : [], () => lastVisitedAt);
   const title = thread.title || gt`New thread`;
   const label = [title, context, thread.branch, state].filter(Boolean).join(" · ");
   const side = thread.lineage.sideChat === true;
@@ -104,11 +123,21 @@ const ChannelRow = memo(function ChannelRow(props: {
         onClick={() => navigate(resolveThreadOpenRoute(channelRef(thread), thread, false))}
       >
         <Icon size={16} />
-        <span dir="auto">{title}{props.showContext && context && <small>{context}</small>}</span>
+        <span dir="auto">
+          {title}
+          {(props.showContext || !connected) && (
+            <small>{[context, !connected && gt`Offline`].filter(Boolean).join(" · ")}</small>
+          )}
+        </span>
         {state && <ChatSignal state={state} />}
       </button>
       {props.canStartSubchat && <NewSubchat parent={thread} />}
-      <button type="button" className="dc-icon dc-more" aria-label={gt`Thread actions`} onClick={showMenu}>
+      <button
+        type="button"
+        className="dc-icon dc-more"
+        aria-label={gt`Thread actions`}
+        onClick={showMenu}
+      >
         <EllipsisIcon />
       </button>
     </div>
@@ -127,13 +156,15 @@ function DraftRow(props: {
   const { id, active, terminals, frozen, open, reveal } = props;
   const gt = useGT();
   const session = useComposerDraftStore((s) => s.getDraftSession(id));
-  const composer = useComposerDraftStore((s) => active ? frozen : s.draftsByThreadKey[id]);
+  const composer = useComposerDraftStore((s) => (active ? frozen : s.draftsByThreadKey[id]));
   if (!session) return null;
   const context = props.labels?.get(scopedProjectKey(session));
   const line = composer?.prompt.trim().split("\n", 1)[0] ?? "";
   const prompt = replaceComposerContextReferences(line, (token) => token.label);
-  const preview = assistantCitationsToPlainText(composerFileLinksToPlainText(prompt)) ||
-    draftTerminalLabel(session, terminals) || gt`New chat`;
+  const preview =
+    assistantCitationsToPlainText(composerFileLinksToPlainText(prompt)) ||
+    draftTerminalLabel(session, terminals) ||
+    gt`New chat`;
   const title = session.group ? `${session.group.name} / ${preview}` : preview;
   return (
     <div className="dc-channel" data-active={active}>
@@ -145,7 +176,10 @@ function DraftRow(props: {
         aria-current={active ? "page" : undefined}
       >
         <SquarePenIcon size={15} />
-        <span dir="auto">{title}{context && <small>{context}</small>}</span>
+        <span dir="auto">
+          {title}
+          {context && <small>{context}</small>}
+        </span>
       </button>
       <button
         className="dc-icon dc-more"
@@ -170,27 +204,46 @@ export function ChannelList(props: {
   draftId: DraftId | null;
   routeReveal: SidebarRouteReveal;
   projectLabels: ReadonlyMap<string, string>;
-  startInFolder: (event: MouseEvent | null, group: ThreadGroup, members: readonly Channel[]) => void;
+  startInFolder: (
+    event: MouseEvent | null,
+    group: ThreadGroup,
+    members: readonly Channel[],
+  ) => void;
   closeDrawer: () => void;
   hideDrawer: () => void;
 }) {
-  const { project, threadRef, draftId, routeReveal, projectLabels, startInFolder, closeDrawer } = props;
-  const books = useChannelIndex(props.checkout ? [scopedProjectKey(props.checkout)] : null);
-  const threads = props.threads.filter(thread => !books.get(scopedProjectKey(thread))?.some(book => book.contains(thread)));
-  const sessions = useComposerDraftStore(s => s.draftThreadsByThreadKey);
+  const { project, threadRef, draftId, routeReveal, projectLabels, startInFolder, closeDrawer } =
+    props;
+  const books = useChannelIndex(project?.memberProjectRefs.map(scopedProjectKey) ?? null);
+  const threads = props.threads.filter(
+    (thread) => !books.get(scopedProjectKey(thread))?.some((book) => book.contains(thread)),
+  );
+  const sessions = useComposerDraftStore((s) => s.draftThreadsByThreadKey);
   const gt = useGT();
   const navigate = useNavigate();
-  const activeKey = props.inRoom ? null : threadRef ? scopedThreadKey(threadRef) : draftId ? `draft:${draftId}` : null;
+  const activeKey = props.inRoom
+    ? null
+    : threadRef
+      ? scopedThreadKey(threadRef)
+      : draftId
+        ? `draft:${draftId}`
+        : null;
   const routeKey = props.routeRef ? scopedThreadKey(props.routeRef) : activeKey;
-  const surface = useRightPanelStore((s) => selectActiveRightPanelSurface(s.byThreadKey, threadRef));
-  const sideKey = surface?.kind === "thread" && threadRef
-    ? scopedThreadKey({ environmentId: threadRef.environmentId, threadId: surface.threadId })
-    : null;
+  const surface = useRightPanelStore((s) =>
+    selectActiveRightPanelSurface(s.byThreadKey, threadRef),
+  );
+  const sideKey =
+    surface?.kind === "thread" && threadRef
+      ? scopedThreadKey({ environmentId: threadRef.environmentId, threadId: surface.threadId })
+      : null;
   const reveal = useActiveRowReveal(routeReveal, activeKey);
   const delegatedUnderParent = useDelegatedUnderParent();
   const configs = useServerConfigEnvironmentIds();
-  const scopedProjectKeys = props.checkout ? new Set([scopedProjectKey(props.checkout)])
-    : project ? new Set(project.memberProjectRefs.map(scopedProjectKey)) : null;
+  const scopedProjectKeys = props.checkout
+    ? new Set([scopedProjectKey(props.checkout)])
+    : project
+      ? new Set(project.memberProjectRefs.map(scopedProjectKey))
+      : null;
   const now = new Date(useSnoozeWakeClock(threads)).toISOString();
   const list = partitionThreadList({ threads, scopedProjectKeys, delegatedUnderParent, now });
   const [settled, setSettled] = useState(false);
@@ -216,16 +269,25 @@ export function ChannelList(props: {
 
   const terminals = useDraftTerminalLabels();
   const { draftIds, routeDraftComposer } = useSidebarDrafts(scopedProjectKeys, draftId, terminals);
-  const activeDraft = useComposerDraftStore((s) => draftId ? s.getDraftSession(draftId) : null);
-  const candidates = draftId && activeDraft && !activeDraft.promotedTo &&
+  const activeDraft = useComposerDraftStore((s) => (draftId ? s.getDraftSession(draftId) : null));
+  const candidates =
+    draftId &&
+    activeDraft &&
+    !activeDraft.promotedTo &&
     !draftIds.includes(draftId) &&
     (!scopedProjectKeys || scopedProjectKeys.has(scopedProjectKey(activeDraft)))
       ? [draftId, ...draftIds]
       : draftIds;
-  const drafts = candidates.filter(id => {
+  const drafts = candidates.filter((id) => {
     const session = sessions[id];
-    return !session?.group || !books.get(scopedProjectKey(session))?.some(book =>
-      Object.keys(book.rooms).some(key => channelGroupId(key) === session.group?.id));
+    return (
+      !session?.group ||
+      !books
+        .get(scopedProjectKey(session))
+        ?.some((book) =>
+          Object.keys(book.rooms).some((key) => channelGroupId(key) === session.group?.id),
+        )
+    );
   });
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [editing, setEditing] = useState<FolderRequest | null>(null);
@@ -248,14 +310,24 @@ export function ChannelList(props: {
   };
   const rows = new Map<string, () => void>();
   for (const id of drafts) rows.set(`draft:${id}`, () => openDraft(id));
-  for (const thread of [...channels, ...shelves.visibleSnoozedThreads, ...shelves.renderedSettledThreads]) {
+  for (const thread of [
+    ...channels,
+    ...shelves.visibleSnoozedThreads,
+    ...shelves.renderedSettledThreads,
+  ]) {
     const key = channelKey(thread);
     rows.set(key, () => open(channelRef(thread)));
     for (const side of subchats.get(key) ?? []) {
       rows.set(channelKey(side), () => open(resolveThreadOpenRoute(channelRef(side), side, false)));
     }
   }
-  const focusedKey = props.inRoom ? null : sideKey && rows.has(sideKey) ? sideKey : routeKey && rows.has(routeKey) ? routeKey : activeKey;
+  const focusedKey = props.inRoom
+    ? null
+    : sideKey && rows.has(sideKey)
+      ? sideKey
+      : routeKey && rows.has(routeKey)
+        ? routeKey
+        : activeKey;
   useChannelShortcuts(threadRef, focusedKey, rows);
   const { menu, moveDialog } = useChannelActions(activeKey, channels, open);
   const renderChannel = (thread: Channel, parentKey?: string) => {
@@ -265,7 +337,7 @@ export function ChannelList(props: {
         key={key}
         thread={thread}
         context={projectLabels.get(scopedProjectKey(thread)) ?? ""}
-        showContext={!project && !thread.lineage.sideChat}
+        showContext={(!project || project.groupedProjectCount > 1) && !thread.lineage.sideChat}
         canAttach={!!project && !!props.startChat}
         reorder={parentKey ? dragSideChat(key, parentKey) : undefined}
         active={key === focusedKey}
@@ -285,9 +357,12 @@ export function ChannelList(props: {
       </Fragment>
     );
   };
-  const groupFor = (folder: Folder) => folder.group ??
-    folderSnapshot(folder, threads).paths.get(folder.path) ??
-    { id: randomUUID(), name: folder.path };
+  const groupFor = (folder: Folder) =>
+    folder.group ??
+    folderSnapshot(folder, threads).paths.get(folder.path) ?? {
+      id: randomUUID(),
+      name: folder.path,
+    };
   const openFolderChannel = (ref: ScopedProjectRef, group: ThreadGroup) => {
     props.hideDrawer();
     openChannel(ref, "group-" + group.id, "conversation", group.name);
@@ -303,7 +378,12 @@ export function ChannelList(props: {
     ]);
     if (action === "room" && folder.group) {
       openFolderChannel(folder.ref, folder.group);
-    } else if (action === "create" || action === "move" || action === "rename" || action === "ungroup") {
+    } else if (
+      action === "create" ||
+      action === "move" ||
+      action === "rename" ||
+      action === "ungroup"
+    ) {
       setEditing({ action, folder, ...snapshot });
     }
   };
@@ -343,7 +423,9 @@ export function ChannelList(props: {
             <button
               type="button"
               aria-expanded={!collapsed.has(folder.key)}
-              title={[folder.path, projectLabels.get(scopedProjectKey(folder.ref))].filter(Boolean).join(" · ")}
+              title={[folder.path, projectLabels.get(scopedProjectKey(folder.ref))]
+                .filter(Boolean)
+                .join(" · ")}
               onClick={() => {
                 const next = new Set(collapsed);
                 if (!next.delete(folder.key)) next.add(folder.key);
@@ -351,22 +433,43 @@ export function ChannelList(props: {
               }}
             >
               <ChevronDownIcon />
-              {folder.group?.icon ? <ThreadGroupIcon icon={folder.group.icon} className="size-3.5" /> : <FolderIcon size={13} />}
+              {folder.group?.icon ? (
+                <ThreadGroupIcon icon={folder.group.icon} className="size-3.5" />
+              ) : (
+                <FolderIcon size={13} />
+              )}
               <span dir="auto">{folder.name}</span>
               {collapsed.has(folder.key) && <small>{folder.members.length}</small>}
             </button>
-            <button type="button" className="dc-icon" aria-label={gt`Folder options`} onClick={(event) => void editFolder(event, folder)}>
+            <button
+              type="button"
+              className="dc-icon"
+              aria-label={gt`Folder options`}
+              onClick={(event) => void editFolder(event, folder)}
+            >
               <EllipsisIcon />
             </button>
-            <button type="button" className="dc-icon" title={gt`New chat in folder`} aria-label={gt`New chat in folder`} onClick={(event) => startInFolder(event, groupFor(folder), folder.members)}>
+            <button
+              type="button"
+              className="dc-icon"
+              title={gt`New chat in folder`}
+              aria-label={gt`New chat in folder`}
+              onClick={(event) => startInFolder(event, groupFor(folder), folder.members)}
+            >
               <PlusIcon />
             </button>
           </div>
           {folder.group && !collapsed.has(folder.key) && (
-            <button type="button" className="dc-folder-room"
+            <button
+              type="button"
+              className="dc-folder-room"
               title={folder.group.name}
-              onClick={() => { if (folder.group) openFolderChannel(folder.ref, folder.group); }}>
-              <HashIcon size={14} /><span dir="auto">{folder.group.name}</span>
+              onClick={() => {
+                if (folder.group) openFolderChannel(folder.ref, folder.group);
+              }}
+            >
+              <HashIcon size={14} />
+              <span dir="auto">{folder.group.name}</span>
             </button>
           )}
           {shown.map(renderRow)}
@@ -374,8 +477,17 @@ export function ChannelList(props: {
       ))}
       <div className="dc-section">
         <span className="flex-1">{roots.size ? gt`Ungrouped chats` : gt`Chats`}</span>
-        {props.startChat && <button type="button" className="dc-icon" title={gt`New chat`}
-          aria-label={gt`New chat`} onClick={props.startChat}><PlusIcon /></button>}
+        {props.startChat && (
+          <button
+            type="button"
+            className="dc-icon"
+            title={gt`New chat`}
+            aria-label={gt`New chat`}
+            onClick={props.startChat}
+          >
+            <PlusIcon />
+          </button>
+        )}
       </div>
       {ungrouped.map(renderRow)}
       {roots.size === 0 && ungrouped.length === 0 && (
@@ -385,7 +497,8 @@ export function ChannelList(props: {
         <>
           <div className="dc-section">
             <button type="button" aria-expanded={snoozed} onClick={() => setSnoozed(!snoozed)}>
-              <ChevronDownIcon />{gt`Snoozed`} <span>{shelves.snoozedCount}</span>
+              <ChevronDownIcon />
+              {gt`Snoozed`} <span>{shelves.snoozedCount}</span>
             </button>
           </div>
           {shelves.visibleSnoozedThreads.map(renderRow)}
@@ -395,15 +508,21 @@ export function ChannelList(props: {
         <>
           <div className="dc-section">
             <button type="button" aria-expanded={settled} onClick={() => setSettled(!settled)}>
-              <ChevronDownIcon />{gt`Settled`} <span>{shelves.settledCount}</span>
+              <ChevronDownIcon />
+              {gt`Settled`} <span>{shelves.settledCount}</span>
             </button>
           </div>
           {shelves.renderedSettledThreads.map(renderRow)}
           {settled && shelves.hiddenSettledCount > 0 && (
-            <button type="button" className="dc-tool" disabled={older.loading} onClick={() => {
-              if (retry) older.retry();
-              else setLimit(limit + THREAD_LIST_SETTLED_PAGE_COUNT);
-            }}>
+            <button
+              type="button"
+              className="dc-tool"
+              disabled={older.loading}
+              onClick={() => {
+                if (retry) older.retry();
+                else setLimit(limit + THREAD_LIST_SETTLED_PAGE_COUNT);
+              }}
+            >
               {older.loading ? gt`Loading…` : retry ? gt`Retry` : gt`Show more`}
             </button>
           )}

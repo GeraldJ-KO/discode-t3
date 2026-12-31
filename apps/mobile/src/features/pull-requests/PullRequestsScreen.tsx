@@ -28,6 +28,7 @@ import { useProjects } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { appReturningAtom } from "../../state/threads";
 import { PullRequestListRow } from "./PullRequestListRow";
+import { GitHubActions } from "./GitHubActions";
 import {
   PullRequestListFilters,
   usePullRequestListFilters,
@@ -353,6 +354,13 @@ export function PullRequestsScreen(
         ListHeaderComponentStyle={{ zIndex: 1 }}
         ListHeaderComponent={
           <>
+            <GitHubActions
+              projects={allProjects.filter(
+                (project) =>
+                  connectedEnvironmentIds.has(project.environmentId) &&
+                  (!controls.projectId || controls.projectId === project.id),
+              )}
+            />
             <PullRequestListFilters
               sidebar={sidebar}
               savedViewsMenu={

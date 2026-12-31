@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./discode": "./src/discode.ts",
+    "./github-actions": "./src/githubActions.ts",
     "./thread-message-jump": "./src/threadMessageJump.ts",
     "./html-render-citation": "./src/htmlRenderCitation.ts",
     "./access-matrix": "./src/accessMatrix.ts",

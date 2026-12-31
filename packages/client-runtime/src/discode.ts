@@ -1,5 +1,6 @@
 import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { PullRequestListEntry, PullRequestSummary } from "@t3tools/contracts/pullRequest";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Schema from "effect/Schema";
@@ -134,7 +135,28 @@ const Chat = Schema.Struct({
   attachedThreadId: Schema.optional(ThreadId),
   settled: Schema.optional(Schema.Boolean),
 });
+const DirectoryOrder = Schema.Struct({ at: Schema.String, ids: Schema.Array(Schema.String) });
+const LinkSnapshot = Schema.Struct({
+  at: Schema.String,
+  roomId: Schema.String,
+  ids: Schema.Array(ThreadId),
+});
+const DirectoryMetadata = Schema.Struct({
+  id: Schema.String,
+  nameAt: Schema.String,
+  archivedAt: Schema.String,
+  linksAt: Schema.String,
+  native: Schema.optional(Schema.Array(ThreadId)),
+  peers: Schema.Record(Schema.String, LinkSnapshot),
+  channelOrder: Schema.optional(DirectoryOrder),
+  chatOrder: Schema.optional(DirectoryOrder),
+  replica: Schema.optional(Schema.Boolean),
+});
+export type DirectoryOrder = typeof DirectoryOrder.Type;
+type Metadata = typeof DirectoryMetadata.Type;
+type Links = typeof LinkSnapshot.Type;
 export const Room = Schema.Struct({
+  sync: Schema.optional(DirectoryMetadata),
   ...Transcript.fields,
   name: Schema.optional(Schema.String),
   archived: Schema.optional(Schema.Boolean),
@@ -148,40 +170,241 @@ export type RoomData = typeof Room.Type;
 export type PlanItem = typeof Item.Type;
 export type AgentMember = typeof Member.Type;
 
-// Only channel metadata travels between checkouts. A room's thread IDs, files
-// and jobs are meaningful only on the environment which created them.
-export const ChannelCatalog = Schema.Array(
-  Schema.Struct({
-    serverKey: Schema.String,
-    id: Schema.String,
-    name: Schema.String,
-    archived: Schema.Boolean,
-    delivered: Schema.Array(Schema.String),
-    localIds: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  }),
-);
-export type ChannelDefinition = (typeof ChannelCatalog.Type)[number];
+type Rooms = Readonly<Record<string, RoomData>>;
+type Books = ReadonlyMap<string, readonly { rooms: Rooms }[]>;
+export type ChannelDefinition = {
+  id: string;
+  name: string;
+  archived: boolean;
+  sync: Metadata;
+  localIds: Record<string, string>;
+};
+
+function linkedIds(room: RoomData) {
+  return [
+    ...new Set([
+      ...(room.linked ?? []),
+      ...(room.sync?.native ?? []),
+      ...roomChats(room).flatMap((c) => [...chatThreadIds(c)]),
+    ]),
+  ].sort();
+}
+
+function newest<T extends { readonly at: string }>(a: T | undefined, b: T | undefined) {
+  if (!a || !b) return a ?? b;
+  return a.at === b.at ? (JSON.stringify(a) > JSON.stringify(b) ? a : b) : a.at > b.at ? a : b;
+}
+
+// Advance past observed changes even when another machine's wall clock is ahead.
+export function directoryStamp(previous: readonly (string | undefined)[], nonce: string) {
+  const time = previous.reduce<number>(
+    (n, v) => Math.max(n, (Number(v?.split(":")[0]) || 0) + 1),
+    Date.now(),
+  );
+  return String(time).padStart(16, "0") + ":" + nonce;
+}
+
+export function stampRoom(
+  id: string,
+  before: RoomData | undefined,
+  next: RoomData,
+  nonce: string,
+): RoomData {
+  const old = before?.sync;
+  const at = directoryStamp([old?.nameAt, old?.archivedAt, old?.linksAt], nonce);
+  return {
+    ...next,
+    sync: {
+      ...old,
+      ...next.sync,
+      id: old?.id ?? id,
+      nameAt: before?.name !== next.name ? at : (old?.nameAt ?? ""),
+      archivedAt: !!before?.archived !== !!next.archived ? at : (old?.archivedAt ?? ""),
+      linksAt:
+        !before || JSON.stringify(linkedIds(before)) !== JSON.stringify(linkedIds(next))
+          ? at
+          : (old?.linksAt ?? ""),
+      peers: old?.peers ?? {},
+      replica: false,
+    },
+  };
+}
+
+// A failed revision check can be retried only for independent changes. In particular,
+// never replace a concurrent transcript edit or reattach a chat removed by someone else.
+export function rebaseRoom(before: RoomData, next: RoomData, current: RoomData): RoomData | null {
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const result = { ...current };
+  for (const field of ["channelOrder", "chatOrder"] as const) {
+    if (same(before.sync?.[field], next.sync?.[field])) continue;
+    if (!same(before.sync?.[field], current.sync?.[field])) return null;
+    const sync = result.sync ?? next.sync;
+    if (sync) result.sync = { ...sync, [field]: next.sync?.[field] };
+  }
+  for (const key of new Set([...Object.keys(before), ...Object.keys(next)]) as Set<
+    keyof RoomData
+  >) {
+    if (key === "sync" || same(before[key], next[key])) continue;
+    if (key === "linked" || key === "unlinkedReviews") {
+      const prev = new Set(before[key] ?? []),
+        wanted = new Set(next[key] ?? []);
+      const ids = new Set(current[key] ?? []);
+      for (const id of prev) if (!wanted.has(id)) ids.delete(id);
+      for (const id of wanted) if (!prev.has(id)) ids.add(id);
+      result[key] = [...ids];
+    } else {
+      if (!same(before[key], current[key]) && !same(next[key], current[key])) return null;
+      Object.assign(result, { [key]: next[key] });
+    }
+  }
+  return result;
+}
+
+export function deriveDirectory(projects: readonly ScopedProjectRef[], books: Books) {
+  const groups: ChannelDefinition[] = [];
+  const keys = projects.map(scopedProjectKey).sort();
+  for (const source of keys) {
+    for (const book of books.get(source) ?? []) {
+      for (const [roomId, room] of Object.entries(book.rooms)) {
+        if (roomId.startsWith("chat-") || !room.name) continue;
+        const sync = room.sync;
+        if (sync?.replica && groups.some((g) => g.localIds[source] === roomId)) continue;
+        const id = sync?.id ?? roomId;
+        let group = groups.find(
+          (g) =>
+            g.id === id ||
+            g.sync.peers[source]?.roomId === roomId ||
+            Object.entries(g.localIds).some(([key, value]) => sync?.peers[key]?.roomId === value),
+        );
+        group ??= groups.find(
+          (g) =>
+            !g.localIds[source] &&
+            g.name.toLowerCase() === room.name!.toLowerCase() &&
+            g.archived === !!room.archived,
+        );
+        if (!group) {
+          group = {
+            id,
+            name: room.name,
+            archived: !!room.archived,
+            localIds: Object.create(null),
+            sync: { id, nameAt: "", archivedAt: "", linksAt: "", peers: {} },
+          };
+          groups.push(group);
+        }
+        const peers: Record<string, Links> = { ...group.sync.peers };
+        for (const [key, links] of Object.entries(sync?.peers ?? {})) {
+          if (keys.includes(key)) peers[key] = newest(peers[key], links)!;
+        }
+        const localLinks = { at: sync?.linksAt ?? "", roomId, ids: linkedIds(room) };
+        peers[source] = newest(peers[source], localLinks)!;
+        group.localIds[source] = roomId;
+        group.id = group.id < id ? group.id : id;
+        const nameAt = sync?.nameAt ?? "",
+          archivedAt = sync?.archivedAt ?? "";
+        if (nameAt > group.sync.nameAt || (nameAt === group.sync.nameAt && room.name > group.name))
+          group.name = room.name;
+        if (
+          archivedAt > group.sync.archivedAt ||
+          (archivedAt === group.sync.archivedAt && room.archived)
+        )
+          group.archived = !!room.archived;
+        group.sync = {
+          id: group.id,
+          peers,
+          linksAt: "",
+          nameAt: nameAt > group.sync.nameAt ? nameAt : group.sync.nameAt,
+          archivedAt: archivedAt > group.sync.archivedAt ? archivedAt : group.sync.archivedAt,
+          channelOrder: newest(group.sync.channelOrder, sync?.channelOrder),
+          chatOrder: newest(group.sync.chatOrder, sync?.chatOrder),
+        };
+      }
+    }
+  }
+  return groups;
+}
 
 export function channelReplica(
-  rooms: Readonly<Record<string, RoomData>>,
-  { id: sharedId, name, archived, localIds }: ChannelDefinition,
+  rooms: Rooms,
+  group: ChannelDefinition,
   destination: string,
-): "duplicate" | { id: string; room: RoomData | null } {
-  const id = localIds?.[destination] ?? sharedId;
+  threads?: ReadonlyMap<ThreadId, EnvironmentThreadShell>,
+) {
+  const { name, archived, sync } = group;
+  const id = group.localIds[destination] ?? sync.peers[destination]?.roomId ?? group.id;
   const current = rooms[id];
-  if (current?.name === name && !!current.archived === archived) return { id, room: null };
-  const matches = Object.entries(rooms).filter(
-    ([key, room]) => key !== id && room.name?.toLowerCase() === name.toLowerCase(),
-  );
-  if (matches.length > 0) {
-    // Keep the original ID so existing native threads and future edits stay in the same room.
-    const match = matches[0];
-    if (!current && match && matches.length === 1 && !!match[1].archived === archived) {
-      return { id: match[0], room: null };
-    }
-    return "duplicate";
+  if (!current && Object.values(rooms).some((r) => r.name?.toLowerCase() === name.toLowerCase()))
+    return null;
+  if (current && (current.sync?.nameAt ?? "") > sync.nameAt) return null;
+  if (current && (current.sync?.archivedAt ?? "") > sync.archivedAt) return null;
+  const known = { ...current?.sync?.peers };
+  for (const [key, value] of Object.entries(sync.peers)) {
+    if (key !== destination) known[key] = newest(known[key], value)!;
   }
-  return { id, room: { ...(current ?? { members: [], items: [] }), name, archived } };
+  const peers = Object.fromEntries(
+    Object.entries(known).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+  let native = current?.sync?.native;
+  const linksAt = current?.sync?.linksAt ?? "";
+  if (threads) {
+    const ids = new Set(native ?? []);
+    for (const thread of threads.values()) {
+      if (
+        thread.group?.id === channelGroupId(id) &&
+        !thread.archivedAt &&
+        !thread.deletedAt &&
+        !thread.handoff &&
+        thread.settledOverride !== "settled"
+      )
+        ids.add(thread.id);
+      else ids.delete(thread.id);
+    }
+    const sorted = [...ids].sort();
+    if (JSON.stringify(sorted) !== JSON.stringify(native ?? [])) {
+      native = sorted;
+    }
+  }
+  const metadata: Metadata = {
+    id: sync.id,
+    nameAt: sync.nameAt,
+    archivedAt: sync.archivedAt,
+    linksAt,
+    native,
+    peers,
+    channelOrder: newest(current?.sync?.channelOrder, sync.channelOrder),
+    chatOrder: newest(current?.sync?.chatOrder, sync.chatOrder),
+    replica: !native?.length && (current ? !!current.sync?.replica : true),
+  };
+  if (
+    current?.name === name &&
+    !!current.archived === archived &&
+    JSON.stringify(current.sync) === JSON.stringify(metadata)
+  )
+    return null;
+  return {
+    id,
+    room: { ...(current ?? { members: [], items: [] }), name, archived, sync: metadata },
+  };
+}
+
+export function stampReplica(
+  before: RoomData | undefined,
+  next: RoomData,
+  nonce: string,
+): RoomData {
+  if (!next.sync || JSON.stringify(before?.sync?.native) === JSON.stringify(next.sync.native))
+    return next;
+  return {
+    ...next,
+    sync: { ...next.sync, linksAt: directoryStamp([before?.sync?.linksAt], nonce) },
+  };
+}
+
+export function orderedChannels(channels: readonly ProjectChannel[]) {
+  return channels.reduce<DirectoryOrder | undefined>(
+    (order, c) => newest(order, c.channelOrder),
+    undefined,
+  );
 }
 
 // A v1 channel stored a single transcript directly on the room. Move it only
@@ -1077,4 +1300,118 @@ export function appendChatPost(chat: ChatData, post: ChannelPost): ChatData {
     past: [...(chat.past ?? []), ...past],
     posts: [...(chat.posts ?? []), post],
   };
+}
+
+export type ProjectChannelSource = {
+  ref: ScopedProjectRef;
+  roomId: string;
+  rows: ChannelThread[];
+  missing?: readonly ThreadId[] | undefined;
+};
+export type ProjectChannel = {
+  id: string;
+  name: string;
+  archived: boolean;
+  sources: ProjectChannelSource[];
+  channelOrder?: DirectoryOrder | undefined;
+  chatOrder?: DirectoryOrder | undefined;
+};
+
+// Only channel identities cross hosts. A thread ID always stays paired with its owner.
+export function projectChannels(
+  definitions: readonly ChannelDefinition[],
+  projects: readonly ScopedProjectRef[],
+  books: ReadonlyMap<string, readonly { rooms: Readonly<Record<string, RoomData>> }[]>,
+  threads: readonly EnvironmentThreadShell[],
+  offline: ReadonlySet<string> = new Set(),
+) {
+  const groups = new Map<string, ProjectChannel>();
+  const byProject = new Map(
+    projects.map(
+      (ref) => [scopedProjectKey(ref), new Map<ThreadId, EnvironmentThreadShell>()] as const,
+    ),
+  );
+  for (const thread of threads) byProject.get(scopedProjectKey(thread))?.set(thread.id, thread);
+  for (const ref of projects) {
+    const key = scopedProjectKey(ref);
+    const local = byProject.get(key)!;
+    for (const book of books.get(key) ?? []) {
+      const lists = channelThreadLists(book.rooms, local);
+      for (const [roomId, room] of Object.entries(book.rooms)) {
+        const definition = definitions.find((d) => d.localIds[key] === roomId);
+        const name = definition?.name ?? (room.name || roomId);
+        const id = definition?.id ?? roomId;
+        const group = groups.get(id) ?? {
+          id,
+          name,
+          archived: definition?.archived ?? !!room.archived,
+          sources: [],
+          channelOrder: definition?.sync.channelOrder,
+          chatOrder: definition?.sync.chatOrder,
+        };
+        if (!group.sources.some((s) => scopedProjectKey(s.ref) === key && s.roomId === roomId))
+          group.sources.push({ ref, roomId, rows: lists.get(roomId) ?? [] });
+        groups.set(id, group);
+      }
+    }
+  }
+  for (const definition of definitions) {
+    const channel = groups.get(definition.id);
+    if (!channel) continue;
+    for (const ref of projects) {
+      const key = scopedProjectKey(ref);
+      const links = definition.sync.peers[key];
+      if (!links || !offline.has(key)) continue;
+      const source = channel.sources.find((s) => scopedProjectKey(s.ref) === key);
+      const local = byProject.get(key)!;
+      const room = { members: [], items: [], linked: links.ids };
+      const rows = channelThreadLists({ [links.roomId]: room }, local).get(links.roomId) ?? [];
+      const missing = links.ids.filter((id) => !local.has(id));
+      if (!source) channel.sources.push({ ref, roomId: links.roomId, rows, missing });
+      else {
+        source.missing = missing;
+        const own = books.get(key)?.find((b) => b.rooms[source.roomId])?.rooms[source.roomId];
+        if ((own?.sync?.linksAt ?? "") < links.at) source.rows = rows;
+      }
+    }
+  }
+  return [...groups.values()];
+}
+
+export function channelIndexSnapshot(
+  rooms: Readonly<Record<string, RoomData>>,
+): Readonly<Record<string, RoomData>> {
+  return Object.fromEntries(
+    Object.entries(rooms).map(([id, room]) => [
+      id,
+      {
+        name: room.name,
+        archived: room.archived,
+        sync: room.sync,
+        items: [],
+        members: [],
+        linked: [
+          ...new Set([
+            ...(room.linked ?? []),
+            ...roomChats(room).flatMap((chat) => [...chatThreadIds(chat)]),
+          ]),
+        ],
+      },
+    ]),
+  );
+}
+
+export function preferredCheckout(
+  refs: readonly ScopedProjectRef[],
+  available: (ref: ScopedProjectRef) => boolean,
+  projectDefault: string | undefined,
+  machineDefault: string | undefined,
+) {
+  const usable = refs.filter(available);
+  return (
+    usable.find((ref) => scopedProjectKey(ref) === projectDefault) ??
+    usable.find((ref) => ref.environmentId === machineDefault) ??
+    usable[0] ??
+    null
+  );
 }

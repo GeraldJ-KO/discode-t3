@@ -25,6 +25,8 @@ import { useQuietThreadShell } from "../state/entities";
 import { useSharedPullRequestSummary } from "../state/pullRequests";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
+import { useReviewTargets } from "./projectHosts";
+import { useConnectedEnvironmentIds } from "../state/environments";
 import { useReviewRuns } from "./reviewOverview";
 import { WorkingIndicator } from "./WorkingIndicator";
 
@@ -114,15 +116,31 @@ export function ReviewSchedules({
   project: ScopedProjectRef | null;
   entries: readonly EnvironmentPullRequestEntry[];
 }) {
-  if (project) return <Schedule key={scopedProjectKey(project)} project={project} />;
+  const target = useReviewTargets();
+  const online = useConnectedEnvironmentIds();
+  const gt = useGT();
+  if (project) {
+    const host = target(project);
+    return online.includes(host.environmentId) ? (
+      <Schedule key={scopedProjectKey(host)} project={host} />
+    ) : (
+      <span className="px-2 text-xs text-muted-foreground">
+        {gt`PR review host`} · {gt`Offline`}
+      </span>
+    );
+  }
   const projects = new Map(
     entries
       .filter((e) => e.host.toLowerCase() === "github.com")
-      .map((entry) => [scopedProjectKey(entry), entry]),
+      .map((entry) => [scopedProjectKey(target(entry)), entry]),
   );
-  return Array.from(projects, ([key, entry]) => (
-    <Schedule key={key} project={entry} label={entry.repository} />
-  ));
+  return Array.from(
+    projects,
+    ([key, entry]) =>
+      online.includes(target(entry).environmentId) && (
+        <Schedule key={key} project={target(entry)} label={entry.repository} />
+      ),
+  );
 }
 
 function ReviewState({ entry }: { entry: EnvironmentPullRequestEntry }) {
